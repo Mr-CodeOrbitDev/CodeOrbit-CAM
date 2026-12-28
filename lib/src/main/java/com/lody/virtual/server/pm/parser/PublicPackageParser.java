@@ -69,6 +69,15 @@ final class PublicPackageParser {
             Collections.sort(splitApks, Comparator.comparing(File::getName));
         } else {
             baseApk = input;
+            if ("base.apk".equalsIgnoreCase(input.getName()) && input.getParentFile() != null) {
+                File[] siblings = input.getParentFile().listFiles(
+                        (dir, name) -> name.toLowerCase(java.util.Locale.US).endsWith(".apk")
+                                && !"base.apk".equalsIgnoreCase(name));
+                if (siblings != null) {
+                    splitApks.addAll(Arrays.asList(siblings));
+                    Collections.sort(splitApks, Comparator.comparing(File::getName));
+                }
+            }
         }
         if (!baseApk.isFile() || !baseApk.canRead()) {
             throw new IOException("APK is missing or unreadable: " + baseApk);
@@ -103,6 +112,10 @@ final class PublicPackageParser {
             PackageInfo splitInfo = packageManager.getPackageArchiveInfo(split.getAbsolutePath(), flags);
             if (splitInfo == null || !baseInfo.packageName.equals(splitInfo.packageName)) {
                 throw new IOException("Split APK cannot be validated by public PackageManager API: " + split);
+            }
+            if (splitInfo.versionCode != baseInfo.versionCode
+                    || !sameSigners(readSignatures(baseInfo), readSignatures(splitInfo))) {
+                throw new SecurityException("Split APK package version or signer does not match base APK: " + split);
             }
             ManifestData splitManifest = readManifest(split);
             if (splitManifest.splitName == null || splitManifest.splitName.length() == 0) {
@@ -148,9 +161,8 @@ final class PublicPackageParser {
                 ? new ArrayList<>() : new ArrayList<>(Arrays.asList(baseInfo.reqFeatures));
         parsed.codePath = input.getAbsolutePath();
         parsed.baseCodePath = baseApk.getAbsolutePath();
-        parsed.splitNames = splitNames.isEmpty() ? baseInfo.splitNames : splitNames.toArray(new String[0]);
-        parsed.splitCodePaths = splitPaths.isEmpty()
-                ? parsed.applicationInfo.splitSourceDirs : splitPaths.toArray(new String[0]);
+        parsed.splitNames = splitNames.isEmpty() ? null : splitNames.toArray(new String[0]);
+        parsed.splitCodePaths = splitPaths.isEmpty() ? null : splitPaths.toArray(new String[0]);
 
         if (baseInfo.requestedPermissions != null) {
             parsed.requestedPermissions.addAll(Arrays.asList(baseInfo.requestedPermissions));
@@ -183,6 +195,16 @@ final class PublicPackageParser {
         return result;
     }
 
+    private static boolean sameSigners(Signature[] first, Signature[] second) {
+        if (first == null || second == null || first.length != second.length) return false;
+        java.util.Set<String> values = new java.util.HashSet<>();
+        for (Signature signature : first) if (signature != null) values.add(signature.toCharsString());
+        for (Signature signature : second) {
+            if (signature == null || !values.remove(signature.toCharsString())) return false;
+        }
+        return values.isEmpty();
+    }
+
     private static Signature[] readSignatures(PackageInfo info) {
         if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
             Signature[] current = info.signingInfo.getApkContentsSigners();
@@ -200,6 +222,7 @@ final class PublicPackageParser {
         base.providers = concat(base.providers, split.providers);
         base.permissions = concat(base.permissions, split.permissions);
         base.instrumentation = concat(base.instrumentation, split.instrumentation);
+        base.requestedPermissions = concat(base.requestedPermissions, split.requestedPermissions);
     }
 
     private static <T> T[] concat(T[] first, T[] second) {
