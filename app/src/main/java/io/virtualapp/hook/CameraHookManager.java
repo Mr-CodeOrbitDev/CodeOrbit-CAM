@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.compat.BuildCompat;
 import io.virtualapp.camera.CameraReplaceConfig;
 import io.virtualapp.camera.SurfaceTextureDrain;
 import io.virtualapp.camera.CameraPreviewRenderer;
@@ -278,7 +279,7 @@ public final class CameraHookManager {
      * preserves stream metadata that would be lost by rebuilding from Surface.
      */
     private static void installCamera2DynamicOutputUpdateHook() {
-        if (Build.VERSION.SDK_INT < 37) return;
+        if (!BuildCompat.isAndroid17()) return;
         java.util.List<Method> candidates = new java.util.ArrayList<>();
         try {
             Class<?> impl = Class.forName("android.hardware.camera2.impl.CameraCaptureSessionImpl");
