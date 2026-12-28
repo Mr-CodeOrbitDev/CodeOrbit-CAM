@@ -19,6 +19,7 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import com.lody.virtual.client.core.VirtualCore;
 import io.virtualapp.camera.CameraReplaceConfig;
+import io.virtualapp.camera.CameraPreviewRenderer;
 import io.virtualapp.camera.SurfaceTextureDrain;
 import io.virtualapp.camera.VideoFrameFeeder;
 
