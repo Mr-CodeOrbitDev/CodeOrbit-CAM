@@ -6,6 +6,8 @@ import android.hardware.Camera;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import java.util.Map;
@@ -50,7 +52,7 @@ public final class CameraHookManager {
     private static volatile CameraHookManager instance;
     private static volatile boolean camera1HookInstalled;
 
-    private final String processPackage;
+    private final Context appContext;\n    private final String processPackage;
     private final boolean enabledForProcess;
     private final String videoPath;
     private final boolean mirrorFront;
@@ -58,7 +60,7 @@ public final class CameraHookManager {
     private volatile String hookStatus = "not_started";
 
     private CameraHookManager(Context context, String currentPackage) {
-        processPackage = currentPackage == null ? "" : currentPackage;
+        appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;\n        processPackage = currentPackage == null ? "" : currentPackage;
         boolean configuredEnabled = CameraReplaceConfig.isEnabled(context);
         String targetPackage = CameraReplaceConfig.getTargetPackage(context);
         String configuredVideo = CameraReplaceConfig.getVideoPath(context);
@@ -131,7 +133,7 @@ public final class CameraHookManager {
                             stopCamera2Session(param.thisObject);
                             try {
                                 Camera2Session session = new Camera2Session(param.thisObject, guestOutputs);
-                                if (!session.start(manager.videoPath, manager.rotationDegrees)) {
+                                if (!session.start(manager.videoPath, manager.mirrorFront && isFrontCamera(manager.appContext, param.thisObject), manager.rotationDegrees)) {
                                     session.stop();
                                     return;
                                 }
@@ -289,6 +291,21 @@ public final class CameraHookManager {
         }
     }
 
+    private static boolean isFrontCamera(Context context, Object device) {
+        if (!(device instanceof CameraDevice) || context == null) return false;
+        try {
+            CameraManager cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+            if (cameraManager == null) return false;
+            CameraCharacteristics characteristics =
+                    cameraManager.getCameraCharacteristics(((CameraDevice) device).getId());
+            Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+            return facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to determine Camera2 lens facing; mirror disabled", error);
+            return false;
+        }
+    }
+
     private static void stopCamera2Session(Object device) {
         Camera2Session session = CAMERA2_SESSIONS.remove(device);
         if (session != null) session.stop();
@@ -308,7 +325,7 @@ public final class CameraHookManager {
             guestOutputs = new java.util.ArrayList<>(outputs);
         }
 
-        boolean start(String path, int rotationDegrees) {
+        boolean start(String path, boolean mirrorFront, int rotationDegrees) {
             if (TextUtils.isEmpty(path)) return false;
             for (Surface guest : guestOutputs) {
                 if (guest == null || !guest.isValid()) throw new IllegalArgumentException("Invalid Camera2 output Surface");
@@ -322,7 +339,7 @@ public final class CameraHookManager {
                 cameraSurfaces.add(sink);
                 CAMERA2_SURFACE_MAP.put(guest, sink);
             }
-            renderer = new CameraPreviewRenderer(guestOutputs, false, rotationDegrees);
+            renderer = new CameraPreviewRenderer(guestOutputs, mirrorFront, rotationDegrees);
             feeder = new VideoFrameFeeder(path, renderer.getInputSurface());
             feeder.start();
             return true;
