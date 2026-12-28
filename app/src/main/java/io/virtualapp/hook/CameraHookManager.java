@@ -373,6 +373,7 @@ public final class CameraHookManager {
 
     private void installCameraOpenHooks() {
         try {
+            if (!VirtualCore.get().isXposedEnabled()) return;
             Method openDefault = Camera.class.getDeclaredMethod("open");
             XposedBridge.hookMethod(openDefault, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
