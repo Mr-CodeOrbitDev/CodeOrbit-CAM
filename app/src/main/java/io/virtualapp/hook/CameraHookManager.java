@@ -235,7 +235,7 @@ public final class CameraHookManager {
             return;
         }
         try {
-            session.start(manager.videoPath);
+            session.start(manager.videoPath, manager.mirrorFront, manager.rotationDegrees);
             Log.i(TAG, "Camera1 " + outputType + " preview redirected for "
                     + manager.processPackage);
         } catch (Throwable error) {
@@ -272,6 +272,7 @@ public final class CameraHookManager {
         private Surface decoderSurface;
         private Surface cameraSinkSurface;
         private VideoFrameFeeder feeder;
+        private CameraPreviewRenderer renderer;
 
         CameraSession(SurfaceTexture guestTexture) {
             this.guestTexture = guestTexture;
@@ -299,7 +300,7 @@ public final class CameraHookManager {
             return cameraSink;
         }
 
-        void start(String path) {
+        void start(String path, boolean mirrorFront, int rotationDegrees) {
             if (cameraSink == null || TextUtils.isEmpty(path)) {
                 throw new IllegalStateException("Camera sink or video path is unavailable");
             }
@@ -311,7 +312,12 @@ public final class CameraHookManager {
             if (decoderSurface == null || !decoderSurface.isValid()) {
                 throw new IllegalStateException("Guest preview Surface is invalid");
             }
-            feeder = new VideoFrameFeeder(path, decoderSurface);
+            // Decoder writes once into an EGL input; renderer applies transforms
+            // and fans the same decoded frame out to the guest output Surface.
+            renderer = new CameraPreviewRenderer(
+                    java.util.Collections.singletonList(decoderSurface),
+                    mirrorFront, rotationDegrees);
+            feeder = new VideoFrameFeeder(path, renderer.getInputSurface());
             feeder.start();
         }
 
@@ -319,6 +325,10 @@ public final class CameraHookManager {
             if (feeder != null) {
                 feeder.stop();
                 feeder = null;
+            }
+            if (renderer != null) {
+                renderer.stop();
+                renderer = null;
             }
             if (decoderSurface != null && ownsGuestSurface) decoderSurface.release();
             decoderSurface = null;
