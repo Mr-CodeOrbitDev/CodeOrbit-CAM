@@ -21,9 +21,22 @@
             android:id="@+id/switch_mirror_front"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Mirror Front Camera (transform support pending)"
+            android:text="Mirror Front Camera"
             android:textSize="15sp"
             android:paddingVertical="10dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="Preview Rotation"
+            android:textStyle="bold" />
+
+        <Spinner
+            android:id="@+id/spinner_camera_rotation"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:entries="@array/camera_rotation_labels" />
 
         <TextView
             android:layout_width="match_parent"
