@@ -3,14 +3,12 @@ package io.virtualapp.hook;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
-import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
-import java.util.Map;
 import android.os.Build;
 import android.text.TextUtils;
 import android.util.Log;
@@ -51,7 +49,8 @@ public final class CameraHookManager {
     private static volatile CameraHookManager instance;
     private static volatile boolean camera1HookInstalled;
 
-    private final Context appContext;\n    private final String processPackage;
+    private final Context appContext;
+    private final String processPackage;
     private final boolean enabledForProcess;
     private final String videoPath;
     private final boolean mirrorFront;
@@ -59,7 +58,8 @@ public final class CameraHookManager {
     private volatile String hookStatus = "not_started";
 
     private CameraHookManager(Context context, String currentPackage) {
-        appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;\n        processPackage = currentPackage == null ? "" : currentPackage;
+        appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        processPackage = currentPackage == null ? "" : currentPackage;
         boolean configuredEnabled = CameraReplaceConfig.isEnabled(context);
         String targetPackage = CameraReplaceConfig.getTargetPackage(context);
         String configuredVideo = CameraReplaceConfig.getVideoPath(context);
@@ -187,7 +187,8 @@ public final class CameraHookManager {
                                             Surface sink = replacements.get(surface);
                                             if (sink != null) {
                                                 OutputConfiguration replacement = new OutputConfiguration(sink);
-                                                String physicalId = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P\n                                                        ? output.getPhysicalCameraId() : null;
+                                                String physicalId = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                                                        ? output.getPhysicalCameraId() : null;
                                                 if (physicalId != null) replacement.setPhysicalCameraId(physicalId);
                                                 routedConfigs.add(replacement);
                                             }
@@ -229,7 +230,7 @@ public final class CameraHookManager {
                                 stopCamera2Session(param.thisObject);
                                 try {
                                     Camera2Session session = new Camera2Session(param.thisObject, guestOutputs);
-                                    if (!session.start(manager.videoPath, manager.rotationDegrees)) {
+                                    if (!session.start(manager.videoPath, manager.mirrorFront && isFrontCamera(manager.appContext, param.thisObject), manager.rotationDegrees)) {
                                         session.stop();
                                         return;
                                     }
