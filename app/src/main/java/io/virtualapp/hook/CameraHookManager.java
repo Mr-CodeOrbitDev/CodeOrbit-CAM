@@ -29,8 +29,7 @@ import com.lody.virtual.client.core.VirtualCore;
 import io.virtualapp.camera.CameraReplaceConfig;
 import io.virtualapp.camera.SurfaceTextureDrain;
 import io.virtualapp.camera.CameraPreviewRenderer;
-import io.virtualapp.camera.SurfaceTextureDrain;
-import io.virtualapp.camera.VideoFrameFeeder;
+mport io.virtualapp.camera.VideoFrameFeeder;
 
 /**
  * Camera1 preview replacement hooks for apps running inside this VirtualApp process.
@@ -172,7 +171,7 @@ public final class CameraHookManager {
                                 stopCamera2Session(param.thisObject);
                                 try {
                                     Camera2Session session = new Camera2Session(param.thisObject, guestOutputs);
-                                    if (!session.start(manager.videoPath, manager.rotationDegrees)) {
+                                    if (!session.start(manager.videoPath, manager.mirrorFront && isFrontCamera(manager.appContext, param.thisObject), manager.rotationDegrees)) {
                                         session.stop();
                                         return;
                                     }
