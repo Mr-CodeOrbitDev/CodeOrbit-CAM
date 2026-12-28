@@ -20,7 +20,7 @@ Camera replacement applies only to guest applications running inside this Virtua
 ### Runtime and compatibility limits
 
 - Camera hooks require the bundled VirtualApp Exposed/Epic method-hook runtime. A successful Gradle build does **not** prove that ART method hooks work on a device.
-- To avoid unstable ART inline hooks, this project auto-disables Exposed/Epic on Android 14+ (API 34+) by default. In that default state, Camera1/Camera2 replacement hooks are **not installed**. The advanced Settings toggle can re-enable the runtime for controlled testing, but doing so is experimental and may crash guest processes or the host.
+- To avoid unstable ART inline hooks, the first runtime check on Android 14+ (API 34+) creates a one-time safety marker and `.disable_xposed` flag. Camera1/Camera2 replacement hooks are **not installed by default** on these versions. The advanced Settings toggle can re-enable the runtime for controlled testing, but doing so is experimental and may crash guest processes or the host.
 - Camera1 and Camera2 interception code is present, but end-to-end camera replacement has not been certified across all OEM camera stacks, apps, and Android releases.
 - **Android 16 / Realme 12 Pro (RMX3842) is not physically validated.** It must be tested on the actual device before claiming support.
 - Camera2 deferred outputs, unusual multi-resolution streams, constrained high-speed sessions, and vendor-specific output configurations may not be replaceable by the current routing layer.
@@ -39,7 +39,7 @@ Initial compatibility work has been ported from the BlackBoxReborn research find
 
 - The current `PackageParserCompat34` path still relies on hidden `android.content.pm.PackageParser` reflection. It needs a complete public-API APK parser that preserves component metadata, intent filters, permissions, signing information, and split-APK handling.
 - The current Exposed/Epic hook backend is not validated on Android 14–17 and is disabled by default on API 34+. Camera replacement therefore cannot yet be claimed to work on Android 17.
-- Android 17's new `CameraCaptureSession.updateOutputConfigurations()` path is not yet intercepted. Apps that dynamically add or remove camera output surfaces may bypass the current session-creation routing.
+- Android 17's `CameraCaptureSession.updateOutputConfigurations()` path is now intercepted reflectively. Existing guest surfaces already registered in the camera session map to replacement sinks; newly introduced or unknown guest surfaces are left unchanged until a dynamic renderer-output registration path is implemented.
 
 CI compilation and real-device testing are separate gates. The target device for final validation is Realme 12 Pro (RMX3842); no Android 17 device test has been completed yet.
 
