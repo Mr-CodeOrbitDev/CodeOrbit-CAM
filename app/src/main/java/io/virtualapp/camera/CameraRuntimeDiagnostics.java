@@ -55,6 +55,11 @@ public final class CameraRuntimeDiagnostics {
         }
         report.append("Camera1 routing: setPreviewTexture / setPreviewDisplay interception is implemented; device validation required\n");
         report.append("Camera2 routing: legacy Surface, OutputConfiguration and SessionConfiguration interception is implemented; device validation required\n");
+        if (Build.VERSION.SDK_INT >= 37) {
+            report.append("Camera2 dynamic updates: API 37 hook installed when ART hook runtime is enabled; only previously mapped surfaces are redirected; device validation required\\n");
+        } else {
+            report.append("Camera2 dynamic updates: requires Android 17 (API 37)\\n");
+        }
         report.append("Video source: app-private copied file; decoder and EGL fan-out are runtime-dependent\n");
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
