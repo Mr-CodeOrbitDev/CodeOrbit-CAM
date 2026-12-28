@@ -30,8 +30,8 @@ import io.virtualapp.camera.CameraPreviewRenderer;
 mport io.virtualapp.camera.VideoFrameFeeder;
 
 /**
- * Camera1 preview replacement hooks for apps running inside this VirtualApp process.
- * Camera2 output routing and decoded-frame transforms are not implemented yet.
+ * Camera1 and Camera2 preview replacement hooks for apps running inside VirtualApp.
+ * Camera2 supports legacy Surface lists, OutputConfiguration lists, and API 28+ SessionConfiguration.
  */
 public final class CameraHookManager {
     private static final String TAG = "CodeOrbitCamera";
@@ -108,6 +108,12 @@ public final class CameraHookManager {
      * guest surfaces by the shared EGL renderer.
      */
     private void installCamera2Hooks() {
+        try {
+            if (!VirtualCore.get().isXposedEnabled()) return;
+        } catch (Throwable error) {
+            Log.w(TAG, "Camera2 hooks skipped: virtual hook runtime unavailable", error);
+            return;
+        }
         if (camera2HookInstalled) return;
         synchronized (HOOK_LOCK) {
             if (camera2HookInstalled) return;
