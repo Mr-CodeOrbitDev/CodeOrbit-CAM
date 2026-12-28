@@ -42,7 +42,7 @@ import java.util.Map;
  * Uses PackageManager.getPackageArchiveInfo (public Android API) for the
  * framework-owned PackageInfo/ApplicationInfo/signing model and apk-parser
  * only to decode binary manifest intent filters and split declarations.
- * It never loads android.content.pm.PackageParser or its hidden inner types.
+ * The current VirtualApp cache adapter still uses legacy PackageParser model types;\n * this reader avoids hidden parsePackage()/collectCertificates() entry points but\n * is not yet fully independent of hidden framework component classes.
  */
 final class PublicPackageParser {
     private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
