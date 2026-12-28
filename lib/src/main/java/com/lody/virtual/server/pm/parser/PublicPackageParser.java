@@ -15,6 +15,7 @@ import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PatternMatcher;
 import android.util.Xml;
 
 import android.content.pm.PackageParser;
@@ -335,9 +336,6 @@ final class PublicPackageParser {
                     String priority = pull.getAttributeValue(ANDROID_NS, "priority");
                     if (priority != null) active.setPriority(parseInt(priority, 0));
                     String autoVerify = pull.getAttributeValue(ANDROID_NS, "autoVerify");
-                    if (Build.VERSION.SDK_INT >= 23 && Boolean.parseBoolean(autoVerify)) {
-                        active.setAutoVerify(true);
-                    }
                     String label = pull.getAttributeValue(ANDROID_NS, "label");
                     if (label != null && !label.startsWith("@")) {
                         active.nonLocalizedLabel = label;
@@ -394,23 +392,23 @@ final class PublicPackageParser {
         String scheme = pull.getAttributeValue(ANDROID_NS, "scheme");
         if (scheme != null) filter.addDataScheme(scheme);
         String ssp = pull.getAttributeValue(ANDROID_NS, "schemeSpecificPart");
-        if (ssp != null) filter.addDataSchemeSpecificPart(ssp, IntentFilter.PATTERN_LITERAL);
+        if (ssp != null) filter.addDataSchemeSpecificPart(ssp, PatternMatcher.PATTERN_LITERAL);
         String sspPrefix = pull.getAttributeValue(ANDROID_NS, "schemeSpecificPartPrefix");
-        if (sspPrefix != null) filter.addDataSchemeSpecificPart(sspPrefix, IntentFilter.PATTERN_PREFIX);
+        if (sspPrefix != null) filter.addDataSchemeSpecificPart(sspPrefix, PatternMatcher.PATTERN_PREFIX);
         String sspPattern = pull.getAttributeValue(ANDROID_NS, "schemeSpecificPartPattern");
-        if (sspPattern != null) filter.addDataSchemeSpecificPart(sspPattern, IntentFilter.PATTERN_SIMPLE_GLOB);
+        if (sspPattern != null) filter.addDataSchemeSpecificPart(sspPattern, PatternMatcher.PATTERN_SIMPLE_GLOB);
         String host = pull.getAttributeValue(ANDROID_NS, "host");
         String port = pull.getAttributeValue(ANDROID_NS, "port");
         if (host != null) filter.addDataAuthority(host, port);
         String path = pull.getAttributeValue(ANDROID_NS, "path");
-        if (path != null) filter.addDataPath(path, IntentFilter.PATTERN_LITERAL);
+        if (path != null) filter.addDataPath(path, PatternMatcher.PATTERN_LITERAL);
         String pathPrefix = pull.getAttributeValue(ANDROID_NS, "pathPrefix");
-        if (pathPrefix != null) filter.addDataPath(pathPrefix, IntentFilter.PATTERN_PREFIX);
+        if (pathPrefix != null) filter.addDataPath(pathPrefix, PatternMatcher.PATTERN_PREFIX);
         String pathPattern = pull.getAttributeValue(ANDROID_NS, "pathPattern");
-        if (pathPattern != null) filter.addDataPath(pathPattern, IntentFilter.PATTERN_SIMPLE_GLOB);
+        if (pathPattern != null) filter.addDataPath(pathPattern, PatternMatcher.PATTERN_SIMPLE_GLOB);
         if (Build.VERSION.SDK_INT >= 31) {
             String advanced = pull.getAttributeValue(ANDROID_NS, "pathAdvancedPattern");
-            if (advanced != null) filter.addDataPath(advanced, IntentFilter.PATTERN_ADVANCED_GLOB);
+            if (advanced != null) filter.addDataPath(advanced, PatternMatcher.PATTERN_ADVANCED_GLOB);
         }
     }
 
