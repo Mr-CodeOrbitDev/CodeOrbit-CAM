@@ -124,7 +124,7 @@ public class SettingsActivity extends AppCompatActivity {
             disableXposed.setChecked(disableXposedFile.exists());
 
             if (Build.VERSION.SDK_INT >= 34) {
-                disableXposed.setSummary("Xposed may be unstable on Android 14+. Enable at your own risk.");
+                disableXposed.setSummary("Disabled by default on Android 14+ because ART hooks are unverified. Turn off this switch only for controlled testing.");
             }
 
             if (!xposedEnabled) {
