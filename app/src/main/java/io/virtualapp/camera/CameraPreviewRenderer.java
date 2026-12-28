@@ -122,6 +122,68 @@ public final class CameraPreviewRenderer {
         handler.post(this::drawLatestFrame);
     }
 
+    /**
+     * Adds a guest-owned output surface on the EGL thread. This is used by
+     * Android 17 Camera2 seamless output transitions when a session swaps to
+     * a Surface that was not part of the original preview target set.
+     */
+    public boolean addOutputSurface(Surface surface) {
+        if (surface == null || !surface.isValid() || stopped || !ready) return false;
+        final boolean[] added = new boolean[1];
+        CountDownLatch done = new CountDownLatch(1);
+        if (!handler.post(() -> {
+            try {
+                if (!stopped && surface.isValid()) {
+                    boolean exists = false;
+                    for (Surface current : outputSurfaces) {
+                        if (current == surface) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) outputSurfaces.add(surface);
+                    added[0] = true;
+                }
+            } finally {
+                done.countDown();
+            }
+        })) return false;
+        try {
+            return done.await(2, TimeUnit.SECONDS) && added[0];
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /**
+     * Removes a guest output and destroys its EGL window surface on the EGL
+     * thread. The Surface itself remains owned by the guest app.
+     */
+    public void removeOutputSurface(Surface surface) {
+        if (surface == null || stopped || thread == null || !thread.isAlive()) return;
+        CountDownLatch done = new CountDownLatch(1);
+        if (!handler.post(() -> {
+            try {
+                for (int i = outputSurfaces.size() - 1; i >= 0; i--) {
+                    if (outputSurfaces.get(i) == surface) outputSurfaces.remove(i);
+                }
+                EGLSurface window = windowSurfaces.remove(surface);
+                if (window != null && window != EGL14.EGL_NO_SURFACE
+                        && display != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglDestroySurface(display, window);
+                }
+            } finally {
+                done.countDown();
+            }
+        })) return;
+        try {
+            done.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private void initialize() {
         try {
             display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
