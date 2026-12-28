@@ -18,6 +18,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 
 import io.virtualapp.R;
+import io.virtualapp.hook.CameraHookManager;
 
 public class CameraSettingsActivity extends AppCompatActivity {
 
@@ -27,6 +28,7 @@ public class CameraSettingsActivity extends AppCompatActivity {
     private Switch switchMirror;
     private EditText etTargetPackage;
     private TextView tvVideoPath;
+    private TextView tvRuntimeDiagnostics;
     private String selectedVideoPath = "";
 
     @Override
@@ -38,10 +40,13 @@ public class CameraSettingsActivity extends AppCompatActivity {
         switchMirror = findViewById(R.id.switch_mirror_front);
         etTargetPackage = findViewById(R.id.et_target_package);
         tvVideoPath = findViewById(R.id.tv_video_path);
+        tvRuntimeDiagnostics = findViewById(R.id.tv_runtime_diagnostics);
         Button btnPickVideo = findViewById(R.id.btn_pick_video);
         Button btnSave = findViewById(R.id.btn_save_camera_settings);
+        Button btnRefreshDiagnostics = findViewById(R.id.btn_refresh_camera_diagnostics);
 
         loadCurrentConfig();
+        refreshDiagnostics();
 
         btnPickVideo.setOnClickListener(v -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -51,6 +56,7 @@ public class CameraSettingsActivity extends AppCompatActivity {
         });
 
         btnSave.setOnClickListener(v -> saveConfig());
+        btnRefreshDiagnostics.setOnClickListener(v -> refreshDiagnostics());
     }
 
     private void loadCurrentConfig() {
@@ -73,6 +79,15 @@ public class CameraSettingsActivity extends AppCompatActivity {
 
         CameraConfigProvider.pushConfig(this, values);
         Toast.makeText(this, "Camera settings saved", Toast.LENGTH_SHORT).show();
+        refreshDiagnostics();
+    }
+
+    private void refreshDiagnostics() {
+        CameraHookManager manager = CameraHookManager.getInstance();
+        String packageName = manager == null ? "" : manager.getProcessPackage();
+        String hookStatus = manager == null ? "manager_not_initialized" : manager.getHookStatus();
+        tvRuntimeDiagnostics.setText(
+                CameraRuntimeDiagnostics.collect(this, packageName, hookStatus));
     }
 
     @Override
