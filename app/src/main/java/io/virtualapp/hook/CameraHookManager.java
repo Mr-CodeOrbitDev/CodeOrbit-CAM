@@ -3,6 +3,7 @@ package io.virtualapp.hook;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import java.util.Map;
 import android.os.Build;
 import android.text.TextUtils;
 import android.util.Log;
@@ -31,6 +32,8 @@ public final class CameraHookManager {
     private static final String TAG = "CodeOrbitCamera";
     private static final Object HOOK_LOCK = new Object();
     private static final ConcurrentHashMap<Camera, CameraSession> CAMERA_SESSIONS =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Camera, Boolean> CAMERA_FRONT_FACING =
             new ConcurrentHashMap<>();
 
     private static volatile CameraHookManager instance;
@@ -82,7 +85,43 @@ public final class CameraHookManager {
             manager.hookStatus = "disabled_or_not_configured";
             return;
         }
+        manager.installCameraOpenHooks();
         manager.installCamera1Hooks();
+    }
+
+    private void installCameraOpenHooks() {
+        try {
+            Method openDefault = Camera.class.getDeclaredMethod("open");
+            XposedBridge.hookMethod(openDefault, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    recordCameraFacing(param, 0);
+                }
+            });
+            Method openById = Camera.class.getDeclaredMethod("open", int.class);
+            XposedBridge.hookMethod(openById, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    int cameraId = param.args != null && param.args.length > 0
+                            ? (Integer) param.args[0] : 0;
+                    recordCameraFacing(param, cameraId);
+                }
+            });
+        } catch (Throwable error) {
+            Log.w(TAG, "Camera facing detection hook unavailable; front mirror will remain disabled", error);
+        }
+    }
+
+    private static void recordCameraFacing(XC_MethodHook.MethodHookParam param, int cameraId) {
+        Object result = param.getResult();
+        if (!(result instanceof Camera)) return;
+        try {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(cameraId, info);
+            CAMERA_FRONT_FACING.put((Camera) result,
+                    info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT);
+        } catch (Throwable error) {
+            CAMERA_FRONT_FACING.put((Camera) result, false);
+            Log.w(TAG, "Unable to determine camera facing for id=" + cameraId, error);
+        }
     }
 
     private void installCamera1Hooks() {
@@ -208,6 +247,7 @@ public final class CameraHookManager {
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (param.thisObject instanceof Camera) {
                             stopCameraSession((Camera) param.thisObject);
+                            CAMERA_FRONT_FACING.remove((Camera) param.thisObject);
                         }
                     }
                 });
@@ -236,7 +276,9 @@ public final class CameraHookManager {
             return;
         }
         try {
-            session.start(manager.videoPath, manager.mirrorFront, manager.rotationDegrees);
+            boolean frontFacing = Boolean.TRUE.equals(CAMERA_FRONT_FACING.get(camera));
+            session.start(manager.videoPath, manager.mirrorFront && frontFacing,
+                    manager.rotationDegrees);
             Log.i(TAG, "Camera1 " + outputType + " preview redirected for "
                     + manager.processPackage);
         } catch (Throwable error) {
