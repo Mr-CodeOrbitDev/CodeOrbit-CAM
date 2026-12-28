@@ -58,12 +58,15 @@ Artifacts are generated under `app/build/outputs/apk/debug/`.
 ## Device validation checklist
 
 1. Install the ARM64 APK on the target device.
-2. Confirm Runtime Diagnostics reports the expected model, API level, ABI, and Exposed runtime state.
-3. Do not enable Exposed hooks on API 34+ unless testing on a recoverable test device.
-4. Test a Camera1 texture-preview app.
-5. Test a Camera1 SurfaceView/SurfaceHolder-preview app.
-6. Verify normal camera behavior when replacement is disabled.
-7. Verify stop/release and repeated open/close cycles do not leak or stall surfaces.
-8. Capture `CodeOrbitCamera`, `CodeOrbitCameraDrain`, and `CodeOrbitVideoFeeder` logcat output for failures.
+2. Confirm Runtime Diagnostics reports the expected model, API level, ABI, package parser path, and Exposed runtime state.
+3. Test install and launch of a single-APK guest; verify requested permissions, activity/receiver/service intent filters, and signing information.
+4. Test a split-APK guest directory; verify base/split names and paths are retained and the install fails clearly if any split cannot be validated.
+5. Do not enable Exposed hooks on API 34+ unless testing on a recoverable test device.
+6. Test a Camera1 texture-preview app and a Camera1 SurfaceView/SurfaceHolder-preview app.
+7. Test Camera2 legacy Surface, OutputConfiguration, and SessionConfiguration sessions.
+8. On API 37, test dynamic output-surface replacement, addition, deferral, and removal through `updateOutputConfigurations()`.
+9. Verify normal camera behavior when replacement is disabled.
+10. Verify stop/release and repeated open/close cycles do not leak or stall surfaces.
+11. Capture `CodeOrbitCamera`, `CodeOrbitCameraDrain`, and `CodeOrbitVideoFeeder` logcat output for failures.
 
 A successful CI build is not evidence of physical-camera or ART compatibility.
