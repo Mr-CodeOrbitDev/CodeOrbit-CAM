@@ -141,6 +141,7 @@ final class PublicPackageParser {
         parsed.mSharedUserLabel = manifests.get(0).sharedUserLabel;
         parsed.usesLibraries = new ArrayList<>();
         parsed.usesOptionalLibraries = new ArrayList<>();
+        mergeLibraries(parsed, manifests);
         parsed.configPreferences = baseInfo.configPreferences == null
                 ? new ArrayList<>() : new ArrayList<>(Arrays.asList(baseInfo.configPreferences));
         parsed.reqFeatures = baseInfo.reqFeatures == null
@@ -434,7 +435,8 @@ final class PublicPackageParser {
                     }
                 }
             }
-            // Parse uses-library declarations in a second pass, independent of manifest ordering.
+            // Parse uses-library declarations in a fresh parser, independent of manifest ordering.
+            pull = Xml.newPullParser();
             pull.setInput(new StringReader(xml));
             while (pull.next() != XmlPullParser.END_DOCUMENT) {
                 if (pull.getEventType() == XmlPullParser.START_TAG && "uses-library".equals(pull.getName())) {
