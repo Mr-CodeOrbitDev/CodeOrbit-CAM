@@ -3,6 +3,7 @@ package io.virtualapp.hook;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import android.os.Build;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Surface;
@@ -23,13 +24,9 @@ import io.virtualapp.camera.VideoFrameFeeder;
 
 /**
  * Camera1 preview replacement hooks for apps running inside this VirtualApp process.
- *
- * The Camera1 texture and SurfaceHolder paths route physical camera output to a
- * private sink while the selected video is rendered to the guest-owned preview.
- * Camera2 session routing and frame transforms are not implemented yet.
+ * Camera2 output routing and decoded-frame transforms are not implemented yet.
  */
 public final class CameraHookManager {
-
     private static final String TAG = "CodeOrbitCamera";
     private static final Object HOOK_LOCK = new Object();
     private static final ConcurrentHashMap<Camera, CameraSession> CAMERA_SESSIONS =
@@ -47,11 +44,9 @@ public final class CameraHookManager {
 
     private CameraHookManager(Context context, String currentPackage) {
         processPackage = currentPackage == null ? "" : currentPackage;
-
         boolean configuredEnabled = CameraReplaceConfig.isEnabled(context);
         String targetPackage = CameraReplaceConfig.getTargetPackage(context);
         String configuredVideo = CameraReplaceConfig.getVideoPath(context);
-
         boolean packageMatches = TextUtils.isEmpty(targetPackage)
                 || targetPackage.equals(processPackage);
         boolean videoAvailable = !TextUtils.isEmpty(configuredVideo)
@@ -67,21 +62,18 @@ public final class CameraHookManager {
                 + ", enabled=" + enabledForProcess
                 + ", targetMatches=" + packageMatches
                 + ", videoAvailable=" + videoAvailable
-                + ", rotation=" + rotationDegrees);
+                + ", rotation=" + rotationDegrees
+                + ", api=" + Build.VERSION.SDK_INT);
     }
 
-    /** Called from MyVirtualInitializer.onVirtualProcess(). */
     public static synchronized void init(Context context, String currentPackage) {
         if (context == null) {
             Log.w(TAG, "Initialization skipped: context is null");
             instance = null;
             return;
         }
-
         Context appContext = context.getApplicationContext();
-        if (appContext == null) {
-            appContext = context;
-        }
+        if (appContext == null) appContext = context;
         CameraHookManager manager = new CameraHookManager(appContext, currentPackage);
         instance = manager;
 
@@ -93,19 +85,33 @@ public final class CameraHookManager {
     }
 
     private void installCamera1Hooks() {
-        if (!VirtualCore.get().isXposedEnabled()) {
+        boolean xposedEnabled;
+        try {
+            xposedEnabled = VirtualCore.get().isXposedEnabled();
+        } catch (Throwable error) {
+            hookStatus = "xposed_runtime_check_failed";
+            Log.e(TAG, "Unable to inspect Exposed/Epic runtime state", error);
+            return;
+        }
+        if (!xposedEnabled) {
             hookStatus = "xposed_runtime_disabled";
             Log.w(TAG, "Camera hooks skipped because the VirtualApp Xposed/Epic runtime is disabled");
             return;
         }
+        if (Build.VERSION.SDK_INT >= 34) {
+            Log.w(TAG, "API " + Build.VERSION.SDK_INT
+                    + " detected: camera hook runtime is experimental and not validated on this ART version");
+        }
         if (camera1HookInstalled) {
-            hookStatus = "camera1_hook_ready";
+            hookStatus = Build.VERSION.SDK_INT >= 34
+                    ? "camera1_hook_ready_api34_plus_unverified" : "camera1_hook_ready";
             return;
         }
 
         synchronized (HOOK_LOCK) {
             if (camera1HookInstalled) {
-                hookStatus = "camera1_hook_ready";
+                hookStatus = Build.VERSION.SDK_INT >= 34
+                        ? "camera1_hook_ready_api34_plus_unverified" : "camera1_hook_ready";
                 return;
             }
             try {
@@ -118,19 +124,16 @@ public final class CameraHookManager {
                         if (manager == null || !manager.enabledForProcess
                                 || !(param.thisObject instanceof Camera)
                                 || param.args == null || param.args.length != 1
-                                || !(param.args[0] instanceof SurfaceTexture)) {
-                            return;
-                        }
+                                || !(param.args[0] instanceof SurfaceTexture)) return;
 
                         Camera camera = (Camera) param.thisObject;
                         SurfaceTexture guestTexture = (SurfaceTexture) param.args[0];
                         stopCameraSession(camera);
-
                         try {
                             CameraSession session = new CameraSession(guestTexture);
                             if (!session.prepareCameraSink()) {
                                 session.stop();
-                                Log.e(TAG, "Camera sink could not be created and drained; leaving original preview unchanged");
+                                Log.e(TAG, "Camera sink drain unavailable; preserving original preview");
                                 return;
                             }
                             CAMERA_SESSIONS.put(camera, session);
@@ -142,22 +145,7 @@ public final class CameraHookManager {
 
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (!(param.thisObject instanceof Camera)) return;
-                        Camera camera = (Camera) param.thisObject;
-                        CameraSession session = CAMERA_SESSIONS.get(camera);
-                        CameraHookManager manager = instance;
-                        if (session == null) return;
-                        if (param.hasThrowable() || manager == null || !manager.enabledForProcess) {
-                            stopCameraSession(camera);
-                            return;
-                        }
-                        try {
-                            session.start(manager.videoPath);
-                            Log.i(TAG, "Camera1 texture preview redirected for " + manager.processPackage);
-                        } catch (Throwable error) {
-                            stopCameraSession(camera);
-                            Log.e(TAG, "Camera1 video feeder could not start", error);
-                        }
+                        startSessionAfterPreviewCall(param, "texture");
                     }
                 });
 
@@ -182,7 +170,7 @@ public final class CameraHookManager {
                             return;
                         }
                         if (guestSurface == null || !guestSurface.isValid()) {
-                            Log.w(TAG, "SurfaceHolder preview is not ready; keeping original preview");
+                            Log.w(TAG, "SurfaceHolder preview is not ready; preserving original preview");
                             return;
                         }
 
@@ -209,23 +197,7 @@ public final class CameraHookManager {
 
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (!(param.thisObject instanceof Camera)) return;
-                        Camera camera = (Camera) param.thisObject;
-                        CameraSession session = CAMERA_SESSIONS.get(camera);
-                        CameraHookManager manager = instance;
-                        if (session == null) return;
-                        if (param.hasThrowable() || manager == null || !manager.enabledForProcess) {
-                            stopCameraSession(camera);
-                            return;
-                        }
-                        try {
-                            session.start(manager.videoPath);
-                            Log.i(TAG, "Camera1 SurfaceHolder preview redirected for "
-                                    + manager.processPackage);
-                        } catch (Throwable error) {
-                            stopCameraSession(camera);
-                            Log.e(TAG, "Camera1 SurfaceHolder video feeder could not start", error);
-                        }
+                        startSessionAfterPreviewCall(param, "surface_holder");
                     }
                 });
 
@@ -240,12 +212,35 @@ public final class CameraHookManager {
                 });
 
                 camera1HookInstalled = true;
-                hookStatus = "camera1_hook_ready";
-                Log.i(TAG, "Camera1 hooks installed");
+                hookStatus = Build.VERSION.SDK_INT >= 34
+                        ? "camera1_hook_ready_api34_plus_unverified" : "camera1_hook_ready";
+                Log.i(TAG, "Camera1 hooks installed; API " + Build.VERSION.SDK_INT
+                        + (Build.VERSION.SDK_INT >= 34 ? " is not runtime-validated" : ""));
             } catch (Throwable error) {
                 hookStatus = "hook_install_failed: " + error.getClass().getSimpleName();
                 Log.e(TAG, "Camera1 hook installation failed; replacement is inactive", error);
             }
+        }
+    }
+
+    private static void startSessionAfterPreviewCall(XC_MethodHook.MethodHookParam param,
+                                                      String outputType) {
+        if (!(param.thisObject instanceof Camera)) return;
+        Camera camera = (Camera) param.thisObject;
+        CameraSession session = CAMERA_SESSIONS.get(camera);
+        CameraHookManager manager = instance;
+        if (session == null) return;
+        if (param.hasThrowable() || manager == null || !manager.enabledForProcess) {
+            stopCameraSession(camera);
+            return;
+        }
+        try {
+            session.start(manager.videoPath);
+            Log.i(TAG, "Camera1 " + outputType + " preview redirected for "
+                    + manager.processPackage);
+        } catch (Throwable error) {
+            stopCameraSession(camera);
+            Log.e(TAG, "Camera1 " + outputType + " video feeder could not start", error);
         }
     }
 
@@ -342,35 +337,14 @@ public final class CameraHookManager {
         }
     }
 
-    public static CameraHookManager getInstance() {
-        return instance;
-    }
-
-    public boolean isEnabledForCurrentProcess() {
-        return enabledForProcess;
-    }
-
+    public static CameraHookManager getInstance() { return instance; }
+    public boolean isEnabledForCurrentProcess() { return enabledForProcess; }
     public boolean isConfiguredForPackage(String packageName) {
         return enabledForProcess && processPackage.equals(packageName);
     }
-
-    public String getVideoPath() {
-        return videoPath;
-    }
-
-    public boolean isMirrorFront() {
-        return mirrorFront;
-    }
-
-    public int getRotationDegrees() {
-        return rotationDegrees;
-    }
-
-    public String getProcessPackage() {
-        return processPackage;
-    }
-
-    public String getHookStatus() {
-        return hookStatus;
-    }
+    public String getVideoPath() { return videoPath; }
+    public boolean isMirrorFront() { return mirrorFront; }
+    public int getRotationDegrees() { return rotationDegrees; }
+    public String getProcessPackage() { return processPackage; }
+    public String getHookStatus() { return hookStatus; }
 }
