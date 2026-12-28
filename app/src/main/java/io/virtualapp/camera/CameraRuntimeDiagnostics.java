@@ -33,6 +33,12 @@ public final class CameraRuntimeDiagnostics {
         report.append("Virtual package: ").append(valueOrUnknown(processPackage)).append('\n');
         report.append("Hook status: ").append(valueOrUnknown(hookStatus)).append('\n');
 
+        if (Build.VERSION.SDK_INT >= 34) {
+            report.append("APK parser: public PackageManager archive metadata + decoded binary manifest; direct hidden PackageParser reflection bypassed\\n");
+        } else {
+            report.append("APK parser: legacy PackageParser compatibility path\\n");
+        }
+
         boolean xposedEnabled = false;
         try {
             xposedEnabled = VirtualCore.get().isXposedEnabled();
