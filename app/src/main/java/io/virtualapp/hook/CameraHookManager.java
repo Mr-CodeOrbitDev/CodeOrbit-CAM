@@ -27,7 +27,7 @@ import com.lody.virtual.client.core.VirtualCore;
 import io.virtualapp.camera.CameraReplaceConfig;
 import io.virtualapp.camera.SurfaceTextureDrain;
 import io.virtualapp.camera.CameraPreviewRenderer;
-mport io.virtualapp.camera.VideoFrameFeeder;
+import io.virtualapp.camera.VideoFrameFeeder;
 
 /**
  * Camera1 and Camera2 preview replacement hooks for apps running inside VirtualApp.
