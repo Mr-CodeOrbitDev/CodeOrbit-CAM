@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.os.Build;
+import android.os.Parcel;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Surface;
@@ -258,11 +259,130 @@ public final class CameraHookManager {
                         stopCamera2Session(param.thisObject);
                     }
                 });
+
+                installCamera2DynamicOutputUpdateHook();
                 camera2HookInstalled = true;
                 Log.i(TAG, "Camera2 legacy session hooks installed");
             } catch (Throwable error) {
                 Log.e(TAG, "Camera2 hooks unavailable; Camera2 replacement remains inactive", error);
             }
+        }
+    }
+
+    /**
+     * Android 17 adds CameraCaptureSession.updateOutputConfigurations(List).
+     * Hook it reflectively so this project can keep compileSdk 34 while using
+     * the API only when it exists at runtime. OutputConfiguration is cloned
+     * through its Parcelable representation before replacing surfaces; this
+     * preserves stream metadata that would be lost by rebuilding from Surface.
+     */
+    private static void installCamera2DynamicOutputUpdateHook() {
+        if (Build.VERSION.SDK_INT < 37) return;
+        java.util.List<Method> candidates = new java.util.ArrayList<>();
+        try {
+            Class<?> impl = Class.forName("android.hardware.camera2.impl.CameraCaptureSessionImpl");
+            for (Method method : impl.getDeclaredMethods()) {
+                Class<?>[] types = method.getParameterTypes();
+                if ("updateOutputConfigurations".equals(method.getName())
+                        && types.length == 1
+                        && java.util.List.class.isAssignableFrom(types[0])) {
+                    candidates.add(method);
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "CameraCaptureSessionImpl lookup failed; trying base class", error);
+        }
+
+        if (candidates.isEmpty()) {
+            try {
+                Class<?> base = Class.forName("android.hardware.camera2.CameraCaptureSession");
+                for (Method method : base.getDeclaredMethods()) {
+                    Class<?>[] types = method.getParameterTypes();
+                    if ("updateOutputConfigurations".equals(method.getName())
+                            && types.length == 1
+                            && java.util.List.class.isAssignableFrom(types[0])) {
+                        candidates.add(method);
+                    }
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "Android 17 Camera2 dynamic-output API is unavailable", error);
+            }
+        }
+
+        for (Method method : candidates) {
+            try {
+                XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        CameraHookManager manager = instance;
+                        if (manager == null || !manager.enabledForProcess
+                                || param.args == null || param.args.length != 1
+                                || !(param.args[0] instanceof java.util.List<?>)) return;
+                        try {
+                            java.util.List<OutputConfiguration> routed =
+                                    routeDynamicOutputConfigurations((java.util.List<?>) param.args[0]);
+                            if (routed != null) {
+                                param.args[0] = routed;
+                                Log.i(TAG, "Android 17 Camera2 dynamic output update routed");
+                            }
+                        } catch (Throwable error) {
+                            // Keep the caller's original configurations if routing cannot be
+                            // completed. A compatibility hook must never turn a camera update
+                            // into an app crash.
+                            Log.e(TAG, "Android 17 dynamic output routing skipped; using originals", error);
+                        }
+                    }
+                });
+                Log.i(TAG, "Installed Android 17 Camera2 updateOutputConfigurations hook: " + method);
+            } catch (Throwable error) {
+                Log.w(TAG, "Unable to hook Camera2 dynamic output update: " + method, error);
+            }
+        }
+    }
+
+    private static java.util.List<OutputConfiguration> routeDynamicOutputConfigurations(
+            java.util.List<?> originals) throws Exception {
+        if (Build.VERSION.SDK_INT < 37 || originals == null) return null;
+        Method makeDeferred = OutputConfiguration.class.getMethod("makeDeferredAndRemoveSurfaces");
+        java.util.List<OutputConfiguration> routed = new java.util.ArrayList<>(originals.size());
+        boolean changed = false;
+
+        for (Object item : originals) {
+            if (!(item instanceof OutputConfiguration)) continue;
+            OutputConfiguration original = (OutputConfiguration) item;
+            java.util.List<Surface> guestSurfaces = getOutputSurfacesCompat(original);
+            java.util.Map<Surface, Surface> replacements = new java.util.IdentityHashMap<>();
+            if (guestSurfaces != null) {
+                for (Surface guest : guestSurfaces) {
+                    Surface sink = CAMERA2_SURFACE_MAP.get(guest);
+                    if (sink != null && sink.isValid()) replacements.put(guest, sink);
+                }
+            }
+            if (replacements.isEmpty()) {
+                routed.add(original);
+                continue;
+            }
+
+            OutputConfiguration copy = cloneOutputConfiguration(original);
+            makeDeferred.invoke(copy);
+            for (Surface guest : guestSurfaces) {
+                Surface replacement = replacements.get(guest);
+                Surface target = replacement != null ? replacement : guest;
+                if (target != null && target.isValid()) copy.addSurface(target);
+            }
+            routed.add(copy);
+            changed = true;
+        }
+        return changed ? routed : null;
+    }
+
+    private static OutputConfiguration cloneOutputConfiguration(OutputConfiguration original) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            original.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return OutputConfiguration.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
         }
     }
 
