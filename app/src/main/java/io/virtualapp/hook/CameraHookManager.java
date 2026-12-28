@@ -347,7 +347,10 @@ public final class CameraHookManager {
         boolean changed = false;
 
         for (Object item : originals) {
-            if (!(item instanceof OutputConfiguration)) continue;
+            if (!(item instanceof OutputConfiguration)) {
+                // Unexpected list entries mean the caller's original list must be preserved.
+                return null;
+            }
             OutputConfiguration original = (OutputConfiguration) item;
             java.util.List<Surface> guestSurfaces = getOutputSurfacesCompat(original);
             java.util.Map<Surface, Surface> replacements = new java.util.IdentityHashMap<>();
@@ -363,7 +366,10 @@ public final class CameraHookManager {
             }
 
             OutputConfiguration copy = cloneOutputConfiguration(original);
-            makeDeferred.invoke(copy);
+            Object deferred = makeDeferred.invoke(copy);
+            if (deferred instanceof OutputConfiguration) {
+                copy = (OutputConfiguration) deferred;
+            }
             for (Surface guest : guestSurfaces) {
                 Surface replacement = replacements.get(guest);
                 Surface target = replacement != null ? replacement : guest;
