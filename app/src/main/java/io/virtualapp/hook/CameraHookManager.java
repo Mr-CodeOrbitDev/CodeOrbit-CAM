@@ -186,7 +186,7 @@ public final class CameraHookManager {
                                             Surface sink = replacements.get(surface);
                                             if (sink != null) {
                                                 OutputConfiguration replacement = new OutputConfiguration(sink);
-                                                String physicalId = output.getPhysicalCameraId();
+                                                String physicalId = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P\n                                                        ? output.getPhysicalCameraId() : null;
                                                 if (physicalId != null) replacement.setPhysicalCameraId(physicalId);
                                                 routedConfigs.add(replacement);
                                             }
