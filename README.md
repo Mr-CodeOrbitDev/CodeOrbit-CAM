@@ -197,13 +197,11 @@ See [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) for the full list.
 The current camera replacement implementation is scoped to applications running inside
 this VirtualApp host. It is not a system-wide camera replacement feature.
 
-- Camera1 `setPreviewTexture(SurfaceTexture)` is intercepted when the selected package
-  and readable video are configured.
-- The physical camera is redirected to a private sink `SurfaceTexture`; the decoder
-  writes video frames to the guest application's original preview texture.
-- Camera1 `release()` stops the associated decoder session.
-- Camera2 capture sessions, Camera1 `SurfaceHolder` previews, front-camera mirroring,
-  and rotation transforms are not yet implemented.
+- Camera1 `setPreviewTexture(SurfaceTexture)` and `setPreviewDisplay(SurfaceHolder)` are intercepted when the selected package and readable video are configured.
+- For texture previews, the physical camera is redirected to a private sink `SurfaceTexture`; the decoder writes video frames to the guest application's original preview texture.
+- For `SurfaceHolder` previews, the camera receives a proxy holder backed by a private sink surface while the decoder renders to the app's original holder surface.
+- Camera1 `release()` stops the associated decoder session and releases only resources owned by the replacement pipeline.
+- Camera2 capture sessions, front-camera mirroring, and rotation transforms are not yet implemented.
 - Hooking depends on the VirtualApp Exposed/Epic runtime being enabled in the virtual
   process. Android 14+ builds may disable this runtime by default for compatibility;
   a successful APK build does not prove runtime hook availability.
