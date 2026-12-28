@@ -139,7 +139,6 @@ public final class CameraHookManager {
                             try {
                                 Camera2Session session = createCamera2Session(param.thisObject, guestOutputs, manager);
                                 if (session == null) return;
-                                CAMERA2_SESSIONS.put(param.thisObject, session);
                                 param.args[0] = session.getCameraSurfaces();
                                 Log.i(TAG, "Camera2 legacy session redirected; outputs=" + guestOutputs.size());
                             } catch (Throwable error) {
