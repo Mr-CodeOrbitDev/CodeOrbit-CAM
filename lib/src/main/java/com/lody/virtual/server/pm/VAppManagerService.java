@@ -187,14 +187,30 @@ public class VAppManagerService extends IAppManager.Stub {
             }
         }
         VPackage pkg = null;
+        String parseFailure = null;
         try {
+            if (!packageFile.canRead() || !packageFile.isFile() && !packageFile.isDirectory()) {
+                throw new IOException("Package path is not readable: " + packageFile.getAbsolutePath());
+            }
+            VLog.i(TAG, "Parsing clone source: path=" + packageFile.getAbsolutePath()
+                    + ", directory=" + packageFile.isDirectory()
+                    + ", readable=" + packageFile.canRead()
+                    + ", size=" + (packageFile.isFile() ? packageFile.length() : -1));
             pkg = PackageParserEx.parsePackage(packageFile);
         } catch (Throwable e) {
-            VLog.e(TAG, "parsePackage failed for: " + path, e);
-            e.printStackTrace();
+            Throwable root = e;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            parseFailure = e.getClass().getSimpleName() + ": "
+                    + (e.getMessage() == null ? "no message" : e.getMessage());
+            if (root != e) {
+                parseFailure += " (root " + root.getClass().getSimpleName() + ": "
+                        + (root.getMessage() == null ? "no message" : root.getMessage()) + ")";
+            }
+            VLog.e(TAG, "parsePackage failed for: " + path + " [" + parseFailure + "]", e);
         }
         if (pkg == null || pkg.packageName == null) {
-            return InstallResult.makeFailure("Unable to parse the package: " + path);
+            String reason = parseFailure == null ? "parser returned an empty package" : parseFailure;
+            return InstallResult.makeFailure("Unable to parse package (" + reason + "): " + path);
         }
         InstallResult res = new InstallResult();
         res.packageName = pkg.packageName;

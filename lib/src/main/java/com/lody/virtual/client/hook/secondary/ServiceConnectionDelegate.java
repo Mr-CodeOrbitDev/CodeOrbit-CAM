@@ -8,11 +8,16 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.os.Parcel;
 import android.util.Log;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 
 import com.lody.virtual.client.VClientImpl;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.helper.collection.ArrayMap;
+import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.server.IBinderDelegateService;
 
 import mirror.android.app.ActivityThread;
@@ -84,24 +89,136 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
 
     @Override
     public void connected(ComponentName name, IBinder service) throws RemoteException {
-        connected(name, service, false);
+        connected(name, service, false, null);
     }
 
     public void connected(ComponentName name, IBinder service, boolean dead) throws RemoteException {
+        connected(name, service, dead, null);
+    }
+
+    /**
+     * Android 17 adds an IBinderSession argument to the IServiceConnection Binder
+     * transaction. Keep the callback binary-compatible with the older compile SDK by
+     * decoding the transaction as raw Parcel data and resolving the new interface
+     * method reflectively when it exists.
+     */
+    @Override
+    public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+            throws RemoteException {
+        if (BuildCompat.isAndroid17() && code == IBinder.FIRST_CALL_TRANSACTION) {
+            data.enforceInterface("android.app.IServiceConnection");
+            ComponentName name = null;
+            if (data.readInt() != 0) {
+                name = ComponentName.CREATOR.createFromParcel(data);
+            }
+            IBinder service = data.readStrongBinder();
+            IBinder session = data.dataAvail() > 4 ? data.readStrongBinder() : null;
+            boolean dead = data.readBoolean();
+            connected(name, service, dead, session);
+            if (reply != null) {
+                reply.writeNoException();
+            }
+            return true;
+        }
+        return super.onTransact(code, data, reply, flags);
+    }
+
+    private void connected(ComponentName name, IBinder service, boolean dead,
+                           IBinder sessionBinder) throws RemoteException {
         IBinderDelegateService delegateService = IBinderDelegateService.Stub.asInterface(service);
         if (delegateService != null) {
             name = delegateService.getComponent();
             service = delegateService.getService();
-            IBinder proxy = ProxyServiceFactory.getProxyService(VClientImpl.get().getCurrentApplication(), name, service);
+            IBinder proxy = ProxyServiceFactory.getProxyService(
+                    VClientImpl.get().getCurrentApplication(), name, service);
             if (proxy != null) {
                 service = proxy;
             }
         }
 
-        if(Build.VERSION.SDK_INT>=26) {
+        if (BuildCompat.isAndroid17()) {
+            if (invokeApi37Connected(name, service, sessionBinder, dead)) {
+                return;
+            }
+            // Some OEM builds may retain only the legacy callback. Never call the
+            // old 3-argument mirror signature on API 37 because that transaction
+            // signature may no longer exist.
+            if (invokeLegacyConnected(name, service)) {
+                return;
+            }
+            throw new RemoteException("No compatible IServiceConnection callback found on Android 17");
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
             IServiceConnectionO.connected.call(mConn, name, service, dead);
-        }else {
+        } else {
             mConn.connected(name, service);
+        }
+    }
+
+    private boolean invokeLegacyConnected(ComponentName name, IBinder service)
+            throws RemoteException {
+        if (mConn == null) return false;
+        for (Method method : mConn.getClass().getMethods()) {
+            Class<?>[] types = method.getParameterTypes();
+            if (!"connected".equals(method.getName()) || types.length != 2
+                    || !types[0].isAssignableFrom(ComponentName.class)
+                    || !types[1].isAssignableFrom(IBinder.class)) {
+                continue;
+            }
+            try {
+                method.invoke(mConn, name, service);
+                return true;
+            } catch (InvocationTargetException error) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                throw new RemoteException("Legacy IServiceConnection callback failed: "
+                        + cause.getMessage());
+            } catch (Throwable error) {
+                throw new RemoteException("Legacy IServiceConnection callback failed: "
+                        + error.getMessage());
+            }
+        }
+        return false;
+    }
+
+    private boolean invokeApi37Connected(ComponentName name, IBinder service,
+                                         IBinder sessionBinder, boolean dead)
+            throws RemoteException {
+        if (mConn == null) return false;
+        for (Method method : mConn.getClass().getMethods()) {
+            Class<?>[] types = method.getParameterTypes();
+            if (!"connected".equals(method.getName()) || types.length != 4
+                    || !types[0].isAssignableFrom(ComponentName.class)
+                    || !types[1].isAssignableFrom(IBinder.class)
+                    || (types[3] != boolean.class && types[3] != Boolean.class)) {
+                continue;
+            }
+            try {
+                Object session = toBinderSession(types[2], sessionBinder);
+                method.invoke(mConn, name, service, session, dead);
+                return true;
+            } catch (InvocationTargetException error) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                if (cause instanceof RemoteException) throw (RemoteException) cause;
+                throw new RemoteException("Android 17 IServiceConnection callback failed: "
+                        + cause.getMessage());
+            } catch (Throwable error) {
+                Log.w("ConnectionDelegate", "Could not invoke Android 17 connected callback", error);
+                throw new RemoteException("Android 17 IServiceConnection callback failed: "
+                        + error.getMessage());
+            }
+        }
+        return false;
+    }
+
+    private static Object toBinderSession(Class<?> sessionType, IBinder sessionBinder) {
+        if (sessionBinder == null) return null;
+        if (sessionType.isInstance(sessionBinder)) return sessionBinder;
+        try {
+            Class<?> stub = Class.forName(sessionType.getName() + "$Stub");
+            Method asInterface = stub.getMethod("asInterface", IBinder.class);
+            return asInterface.invoke(null, sessionBinder);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 }

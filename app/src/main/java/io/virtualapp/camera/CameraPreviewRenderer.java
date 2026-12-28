@@ -18,7 +18,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -49,6 +51,9 @@ public final class CameraPreviewRenderer {
             "void main(){ gl_FragColor=texture2D(uTexture,vTexCoord); }";
 
     private final List<Surface> outputSurfaces = new ArrayList<>();
+    // Window EGL surfaces are expensive to create; keep one per guest Surface
+    // for the lifetime of this renderer and release them during teardown.
+    private final Map<Surface, EGLSurface> windowSurfaces = new IdentityHashMap<>();
     private final HandlerThread thread;
     private final Handler handler;
     private final CountDownLatch initialized = new CountDownLatch(1);
@@ -115,6 +120,68 @@ public final class CameraPreviewRenderer {
         mirror = mirrorFront;
         rotation = normalizeRotation(rotationDegrees);
         handler.post(this::drawLatestFrame);
+    }
+
+    /**
+     * Adds a guest-owned output surface on the EGL thread. This is used by
+     * Android 17 Camera2 seamless output transitions when a session swaps to
+     * a Surface that was not part of the original preview target set.
+     */
+    public boolean addOutputSurface(Surface surface) {
+        if (surface == null || !surface.isValid() || stopped || !ready) return false;
+        final boolean[] added = new boolean[1];
+        CountDownLatch done = new CountDownLatch(1);
+        if (!handler.post(() -> {
+            try {
+                if (!stopped && surface.isValid()) {
+                    boolean exists = false;
+                    for (Surface current : outputSurfaces) {
+                        if (current == surface) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) outputSurfaces.add(surface);
+                    added[0] = true;
+                }
+            } finally {
+                done.countDown();
+            }
+        })) return false;
+        try {
+            return done.await(2, TimeUnit.SECONDS) && added[0];
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /**
+     * Removes a guest output and destroys its EGL window surface on the EGL
+     * thread. The Surface itself remains owned by the guest app.
+     */
+    public void removeOutputSurface(Surface surface) {
+        if (surface == null || stopped || thread == null || !thread.isAlive()) return;
+        CountDownLatch done = new CountDownLatch(1);
+        if (!handler.post(() -> {
+            try {
+                for (int i = outputSurfaces.size() - 1; i >= 0; i--) {
+                    if (outputSurfaces.get(i) == surface) outputSurfaces.remove(i);
+                }
+                EGLSurface window = windowSurfaces.remove(surface);
+                if (window != null && window != EGL14.EGL_NO_SURFACE
+                        && display != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglDestroySurface(display, window);
+                }
+            } finally {
+                done.countDown();
+            }
+        })) return;
+        try {
+            done.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void initialize() {
@@ -200,11 +267,25 @@ public final class CameraPreviewRenderer {
 
             for (Surface output : outputSurfaces) {
                 if (output == null || !output.isValid()) continue;
-                EGLSurface window = EGL14.eglCreateWindowSurface(display, config, output,
-                        new int[]{EGL14.EGL_NONE}, 0);
-                if (window == EGL14.EGL_NO_SURFACE) continue;
+                EGLSurface window = windowSurfaces.get(output);
+                if (window == null || window == EGL14.EGL_NO_SURFACE) {
+                    window = EGL14.eglCreateWindowSurface(display, config, output,
+                            new int[]{EGL14.EGL_NONE}, 0);
+                    if (window == EGL14.EGL_NO_SURFACE) {
+                        Log.w(TAG, "Unable to create EGL window surface: 0x"
+                                + Integer.toHexString(EGL14.eglGetError()));
+                        continue;
+                    }
+                    windowSurfaces.put(output, window);
+                }
                 try {
-                    if (!EGL14.eglMakeCurrent(display, window, window, context)) continue;
+                    if (!EGL14.eglMakeCurrent(display, window, window, context)) {
+                        Log.w(TAG, "Unable to bind guest EGL surface: 0x"
+                                + Integer.toHexString(EGL14.eglGetError()));
+                        windowSurfaces.remove(output);
+                        EGL14.eglDestroySurface(display, window);
+                        continue;
+                    }
                     int[] size = new int[2];
                     EGL14.eglQuerySurface(display, window, EGL14.EGL_WIDTH, size, 0);
                     EGL14.eglQuerySurface(display, window, EGL14.EGL_HEIGHT, size, 1);
@@ -224,10 +305,14 @@ public final class CameraPreviewRenderer {
                     GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
                     GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId);
                     GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-                    EGL14.eglSwapBuffers(display, window);
+                    if (!EGL14.eglSwapBuffers(display, window)) {
+                        Log.w(TAG, "eglSwapBuffers failed: 0x"
+                                + Integer.toHexString(EGL14.eglGetError()));
+                        windowSurfaces.remove(output);
+                        EGL14.eglDestroySurface(display, window);
+                    }
                 } finally {
                     EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context);
-                    EGL14.eglDestroySurface(display, window);
                 }
             }
         } catch (Throwable error) {
@@ -271,6 +356,13 @@ public final class CameraPreviewRenderer {
     private void releaseEgl() {
         try {
             if (display != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context);
+                for (EGLSurface window : windowSurfaces.values()) {
+                    if (window != null && window != EGL14.EGL_NO_SURFACE) {
+                        EGL14.eglDestroySurface(display, window);
+                    }
+                }
+                windowSurfaces.clear();
                 EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE,
                         EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
                 if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, pbuffer);

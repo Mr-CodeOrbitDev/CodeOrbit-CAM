@@ -5,11 +5,13 @@ import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.os.Build;
+import android.os.Parcel;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Surface;
@@ -24,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.compat.BuildCompat;
 import io.virtualapp.camera.CameraReplaceConfig;
 import io.virtualapp.camera.SurfaceTextureDrain;
 import io.virtualapp.camera.CameraPreviewRenderer;
@@ -164,7 +167,7 @@ public final class CameraHookManager {
                                 java.util.List<Surface> guestOutputs = new java.util.ArrayList<>();
                                 for (Object item : originalConfigs) {
                                     if (item instanceof OutputConfiguration) {
-                                        for (Surface surface : ((OutputConfiguration) item).getSurfaces()) {
+                                        for (Surface surface : getOutputSurfacesCompat((OutputConfiguration) item)) {
                                             if (surface != null && !guestOutputs.contains(surface)) guestOutputs.add(surface);
                                         }
                                     }
@@ -178,18 +181,8 @@ public final class CameraHookManager {
                                     for (int i = 0; i < guestOutputs.size(); i++) {
                                         replacements.put(guestOutputs.get(i), session.getCameraSurfaces().get(i));
                                     }
-                                    java.util.List<OutputConfiguration> routedConfigs = new java.util.ArrayList<>();
-                                    for (Object item : originalConfigs) {
-                                        if (!(item instanceof OutputConfiguration)) continue;
-                                        OutputConfiguration output = (OutputConfiguration) item;
-                                        for (Surface surface : output.getSurfaces()) {
-                                            Surface sink = replacements.get(surface);
-                                            if (sink != null) {
-                                                OutputConfiguration replacement = new OutputConfiguration(sink);
-                                                routedConfigs.add(replacement);
-                                            }
-                                        }
-                                    }
+                                    java.util.List<OutputConfiguration> routedConfigs =
+                                            routeOutputConfigurations(originalConfigs, replacements);
                                     param.args[0] = routedConfigs;
                                     Log.i(TAG, "Camera2 OutputConfiguration session routed; outputs=" + guestOutputs.size());
                                 } catch (Throwable error) {
@@ -217,7 +210,7 @@ public final class CameraHookManager {
                                 java.util.List<Surface> guestOutputs = new java.util.ArrayList<>();
                                 java.util.List<OutputConfiguration> replacementConfigs = new java.util.ArrayList<>();
                                 for (OutputConfiguration output : original.getOutputConfigurations()) {
-                                    for (Surface surface : output.getSurfaces()) {
+                                    for (Surface surface : getOutputSurfacesCompat(output)) {
                                         if (surface != null && !guestOutputs.contains(surface)) guestOutputs.add(surface);
                                     }
                                 }
@@ -230,15 +223,8 @@ public final class CameraHookManager {
                                     for (int i = 0; i < guestOutputs.size(); i++) {
                                         replacements.put(guestOutputs.get(i), session.getCameraSurfaces().get(i));
                                     }
-                                    for (OutputConfiguration output : original.getOutputConfigurations()) {
-                                        for (Surface surface : output.getSurfaces()) {
-                                            Surface sink = replacements.get(surface);
-                                            if (sink != null) {
-                                                OutputConfiguration replacement = new OutputConfiguration(sink);
-                                                replacementConfigs.add(replacement);
-                                            }
-                                        }
-                                    }
+                                    replacementConfigs.addAll(routeOutputConfigurations(
+                                            original.getOutputConfigurations(), replacements));
                                     SessionConfiguration routed = new SessionConfiguration(
                                             original.getSessionType(), replacementConfigs,
                                             original.getExecutor(), original.getStateCallback());
@@ -259,10 +245,13 @@ public final class CameraHookManager {
                 Method addTarget = CaptureRequest.Builder.class.getDeclaredMethod("addTarget", Surface.class);
                 XposedBridge.hookMethod(addTarget, new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args == null || param.args.length != 1
-                                || !(param.args[0] instanceof Surface)) return;
-                        Surface replacement = CAMERA2_SURFACE_MAP.get((Surface) param.args[0]);
-                        if (replacement != null && replacement.isValid()) param.args[0] = replacement;
+                        replaceCamera2CaptureTarget(param);
+                    }
+                });
+                Method removeTarget = CaptureRequest.Builder.class.getDeclaredMethod("removeTarget", Surface.class);
+                XposedBridge.hookMethod(removeTarget, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        replaceCamera2CaptureTarget(param);
                     }
                 });
 
@@ -272,12 +261,260 @@ public final class CameraHookManager {
                         stopCamera2Session(param.thisObject);
                     }
                 });
+
+                installCamera2DynamicOutputUpdateHook();
                 camera2HookInstalled = true;
                 Log.i(TAG, "Camera2 legacy session hooks installed");
             } catch (Throwable error) {
                 Log.e(TAG, "Camera2 hooks unavailable; Camera2 replacement remains inactive", error);
             }
         }
+    }
+
+    /**
+     * Android 17 adds CameraCaptureSession.updateOutputConfigurations(List).
+     * Hook it reflectively so this project can keep compileSdk 34 while using
+     * the API only when it exists at runtime. OutputConfiguration is cloned
+     * through its Parcelable representation before replacing surfaces; this
+     * preserves stream metadata that would be lost by rebuilding from Surface.
+     */
+    private static void installCamera2DynamicOutputUpdateHook() {
+        if (!BuildCompat.isAndroid17()) return;
+        java.util.List<Method> candidates = new java.util.ArrayList<>();
+        try {
+            Class<?> impl = Class.forName("android.hardware.camera2.impl.CameraCaptureSessionImpl");
+            for (Method method : impl.getDeclaredMethods()) {
+                Class<?>[] types = method.getParameterTypes();
+                if ("updateOutputConfigurations".equals(method.getName())
+                        && types.length == 1
+                        && java.util.List.class.isAssignableFrom(types[0])) {
+                    candidates.add(method);
+                }
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "CameraCaptureSessionImpl lookup failed; trying base class", error);
+        }
+
+        if (candidates.isEmpty()) {
+            try {
+                Class<?> base = Class.forName("android.hardware.camera2.CameraCaptureSession");
+                for (Method method : base.getDeclaredMethods()) {
+                    Class<?>[] types = method.getParameterTypes();
+                    if ("updateOutputConfigurations".equals(method.getName())
+                            && types.length == 1
+                            && java.util.List.class.isAssignableFrom(types[0])) {
+                        candidates.add(method);
+                    }
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "Android 17 Camera2 dynamic-output API is unavailable", error);
+            }
+        }
+
+        for (Method method : candidates) {
+            try {
+                XposedBridge.hookMethod(method, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        CameraHookManager manager = instance;
+                        if (manager == null || !manager.enabledForProcess
+                                || param.args == null || param.args.length != 1
+                                || !(param.args[0] instanceof java.util.List<?>)) return;
+                        Camera2Session session = findCamera2Session(param.thisObject);
+                        if (session == null) return;
+                        java.util.Set<Surface> previous = session.snapshotGuestOutputs();
+                        try {
+                            DynamicOutputRoute route = routeDynamicOutputConfigurations(
+                                    (java.util.List<?>) param.args[0], session, previous);
+                            if (route != null) {
+                                param.args[0] = route.configurations;
+                                param.setObjectExtra("codeorbit.dynamic.output.route", route);
+                                Log.i(TAG, "Android 17 Camera2 dynamic outputs routed; surfaces="
+                                        + route.activeSurfaces.size());
+                            } else {
+                                session.retainGuestOutputs(previous);
+                            }
+                        } catch (Throwable error) {
+                            session.retainGuestOutputs(previous);
+                            Log.e(TAG, "Android 17 dynamic output routing skipped; using originals", error);
+                        }
+                    }
+
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        Object extra = param.getObjectExtra("codeorbit.dynamic.output.route");
+                        if (!(extra instanceof DynamicOutputRoute)) return;
+                        DynamicOutputRoute route = (DynamicOutputRoute) extra;
+                        sessionRetainAfterDynamicUpdate(route, param.getThrowable() == null);
+                    }
+                });
+                Log.i(TAG, "Installed Android 17 Camera2 updateOutputConfigurations hook: " + method);
+            } catch (Throwable error) {
+                Log.w(TAG, "Unable to hook Camera2 dynamic output update: " + method, error);
+            }
+        }
+    }
+
+    private static Camera2Session findCamera2Session(Object captureSession) {
+        if (!(captureSession instanceof CameraCaptureSession)) return null;
+        try {
+            CameraDevice device = ((CameraCaptureSession) captureSession).getDevice();
+            return device == null ? null : CAMERA2_SESSIONS.get(device);
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to associate CameraCaptureSession with its virtual camera session", error);
+            return null;
+        }
+    }
+
+    private static DynamicOutputRoute routeDynamicOutputConfigurations(
+            java.util.List<?> originals, Camera2Session session,
+            java.util.Set<Surface> previousSurfaces) throws Exception {
+        if (Build.VERSION.SDK_INT < 37 || originals == null || session == null) return null;
+        Method makeDeferred = OutputConfiguration.class.getMethod("makeDeferredAndRemoveSurfaces");
+        java.util.List<OutputConfiguration> routed = new java.util.ArrayList<>(originals.size());
+        java.util.Set<Surface> activeSurfaces = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<Surface, Boolean>());
+        boolean changed = false;
+
+        for (Object item : originals) {
+            if (!(item instanceof OutputConfiguration)) return null;
+            OutputConfiguration original = (OutputConfiguration) item;
+            java.util.List<Surface> guestSurfaces = getOutputSurfacesCompat(original);
+            if (guestSurfaces == null || guestSurfaces.isEmpty()) {
+                routed.add(original);
+                continue;
+            }
+
+            java.util.Map<Surface, Surface> replacements = new java.util.IdentityHashMap<>();
+            for (Surface guest : guestSurfaces) {
+                if (guest == null || !guest.isValid()) {
+                    throw new IllegalArgumentException("Android 17 update contains an invalid guest Surface");
+                }
+                activeSurfaces.add(guest);
+                Surface sink = session.ensureGuestOutput(guest);
+                if (sink == null || !sink.isValid()) {
+                    throw new IllegalStateException("Unable to register dynamic guest Camera2 output");
+                }
+                replacements.put(guest, sink);
+            }
+
+            OutputConfiguration copy = cloneOutputConfiguration(original);
+            Object deferred = makeDeferred.invoke(copy);
+            if (deferred instanceof OutputConfiguration) copy = (OutputConfiguration) deferred;
+            for (Surface guest : guestSurfaces) {
+                Surface sink = replacements.get(guest);
+                if (sink == null || !sink.isValid()) {
+                    throw new IllegalStateException("Dynamic Camera2 output replacement is invalid");
+                }
+                copy.addSurface(sink);
+            }
+            routed.add(copy);
+            changed = true;
+        }
+        return changed ? new DynamicOutputRoute(session, routed, activeSurfaces, previousSurfaces) : null;
+    }
+
+    private static void sessionRetainAfterDynamicUpdate(DynamicOutputRoute route, boolean succeeded) {
+        route.session.retainGuestOutputs(succeeded ? route.activeSurfaces : route.previousSurfaces);
+    }
+
+    private static final class DynamicOutputRoute {
+        final Camera2Session session;
+        final java.util.List<OutputConfiguration> configurations;
+        final java.util.Set<Surface> activeSurfaces;
+        final java.util.Set<Surface> previousSurfaces;
+
+        DynamicOutputRoute(Camera2Session session, java.util.List<OutputConfiguration> configurations,
+                           java.util.Set<Surface> activeSurfaces, java.util.Set<Surface> previousSurfaces) {
+            this.session = session;
+            this.configurations = configurations;
+            this.activeSurfaces = activeSurfaces;
+            this.previousSurfaces = previousSurfaces;
+        }
+    }
+
+    private static OutputConfiguration cloneOutputConfiguration(OutputConfiguration original) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            original.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return OutputConfiguration.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    /**
+     * OutputConfiguration.getSurfaces() and surface sharing are API 26+.
+     * API 24-25 expose only the primary surface through getSurface().
+     */
+    private static java.util.List<Surface> getOutputSurfacesCompat(
+            OutputConfiguration configuration) {
+        if (configuration == null) return java.util.Collections.emptyList();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return configuration.getSurfaces();
+        }
+        Surface surface = configuration.getSurface();
+        return surface == null
+                ? java.util.Collections.<Surface>emptyList()
+                : java.util.Collections.singletonList(surface);
+    }
+
+    /**
+     * Rebuild Camera2 output configurations using APIs available in compileSdk 34.
+     * OutputConfiguration has no public copy constructor in this SDK. Recreate
+     * only configurations whose surfaces are routed and retain shared-surface
+     * membership. Other metadata (for example physical camera ID, rotation,
+     * stream use case, and timestamp base) is not copied by this compatibility path.
+     */
+    private static java.util.List<OutputConfiguration> routeOutputConfigurations(
+            java.util.List<?> originals, java.util.Map<Surface, Surface> replacements) {
+        java.util.List<OutputConfiguration> routed = new java.util.ArrayList<>();
+        if (originals == null) return routed;
+        for (Object item : originals) {
+            if (!(item instanceof OutputConfiguration)) continue;
+            OutputConfiguration original = (OutputConfiguration) item;
+            java.util.List<Surface> originalSurfaces = getOutputSurfacesCompat(original);
+            if (originalSurfaces == null || originalSurfaces.isEmpty()) {
+                routed.add(original);
+                continue;
+            }
+
+            java.util.List<Surface> routedSurfaces = new java.util.ArrayList<>();
+            boolean changed = false;
+            for (Surface guest : originalSurfaces) {
+                Surface sink = replacements.get(guest);
+                if (sink != null && sink.isValid()) {
+                    routedSurfaces.add(sink);
+                    changed = true;
+                } else {
+                    routedSurfaces.add(guest);
+                }
+            }
+            if (!changed) {
+                routed.add(original);
+                continue;
+            }
+
+            OutputConfiguration replacement =
+                    new OutputConfiguration(routedSurfaces.get(0));
+            if (routedSurfaces.size() > 1) {
+                replacement.enableSurfaceSharing();
+                for (int i = 1; i < routedSurfaces.size(); i++) {
+                    Surface surface = routedSurfaces.get(i);
+                    if (surface != null && surface.isValid()) {
+                        replacement.addSurface(surface);
+                    }
+                }
+            }
+            routed.add(replacement);
+        }
+        return routed;
+    }
+
+    private static void replaceCamera2CaptureTarget(XC_MethodHook.MethodHookParam param) {
+        if (param.args == null || param.args.length != 1
+                || !(param.args[0] instanceof Surface)) return;
+        Surface replacement = CAMERA2_SURFACE_MAP.get((Surface) param.args[0]);
+        if (replacement != null && replacement.isValid()) param.args[0] = replacement;
     }
 
     private static boolean isFrontCamera(Context context, Object device) {
@@ -353,7 +590,58 @@ public final class CameraHookManager {
 
         java.util.List<Surface> getCameraSurfaces() { return cameraSurfaces; }
 
-        void stop() {
+        synchronized Surface ensureGuestOutput(Surface guest) {
+            if (guest == null || !guest.isValid() || renderer == null) return null;
+            Surface existing = CAMERA2_SURFACE_MAP.get(guest);
+            if (existing != null && existing.isValid()) return existing;
+
+            SurfaceTextureDrain drain = new SurfaceTextureDrain();
+            android.graphics.SurfaceTexture texture = drain.createAndStart();
+            if (texture == null) {
+                drain.stop();
+                return null;
+            }
+            Surface sink = new Surface(texture);
+            if (!sink.isValid() || !renderer.addOutputSurface(guest)) {
+                sink.release();
+                texture.release();
+                drain.stop();
+                return null;
+            }
+            guestOutputs.add(guest);
+            drains.add(drain);
+            textures.add(texture);
+            cameraSurfaces.add(sink);
+            CAMERA2_SURFACE_MAP.put(guest, sink);
+            return sink;
+        }
+
+        synchronized java.util.Set<Surface> snapshotGuestOutputs() {
+            java.util.Set<Surface> snapshot = java.util.Collections.newSetFromMap(
+                    new java.util.IdentityHashMap<Surface, Boolean>());
+            snapshot.addAll(guestOutputs);
+            return snapshot;
+        }
+
+        synchronized void retainGuestOutputs(java.util.Set<Surface> keep) {
+            for (int i = guestOutputs.size() - 1; i >= 0; i--) {
+                Surface guest = guestOutputs.get(i);
+                if (keep != null && keep.contains(guest)) continue;
+                Surface sink = cameraSurfaces.remove(i);
+                android.graphics.SurfaceTexture texture = textures.remove(i);
+                SurfaceTextureDrain drain = drains.remove(i);
+                guestOutputs.remove(i);
+                CAMERA2_SURFACE_MAP.remove(guest, sink);
+                if (renderer != null) renderer.removeOutputSurface(guest);
+                if (sink != null) sink.release();
+                if (texture != null) {
+                    try { texture.release(); } catch (Throwable ignored) { }
+                }
+                if (drain != null) drain.stop();
+            }
+        }
+
+        synchronized void stop() {
             if (feeder != null) { feeder.stop(); feeder = null; }
             if (renderer != null) { renderer.stop(); renderer = null; }
             for (int i = 0; i < guestOutputs.size(); i++) {
@@ -368,6 +656,7 @@ public final class CameraHookManager {
             cameraSurfaces.clear();
             textures.clear();
             drains.clear();
+            guestOutputs.clear();
         }
     }
 
@@ -524,6 +813,31 @@ public final class CameraHookManager {
                     }
                 });
 
+                Method stopPreview = Camera.class.getDeclaredMethod("stopPreview");
+                XposedBridge.hookMethod(stopPreview, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (!param.hasThrowable() && param.thisObject instanceof Camera) {
+                            CameraSession session = CAMERA_SESSIONS.get((Camera) param.thisObject);
+                            if (session != null) session.pauseVideo();
+                        }
+                    }
+                });
+
+                Method startPreview = Camera.class.getDeclaredMethod("startPreview");
+                XposedBridge.hookMethod(startPreview, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        if (!param.hasThrowable() && param.thisObject instanceof Camera) {
+                            CameraSession session = CAMERA_SESSIONS.get((Camera) param.thisObject);
+                            if (session != null) {
+                                try { session.resumeVideo(); }
+                                catch (Throwable error) {
+                                    Log.e(TAG, "Unable to resume virtual Camera1 preview", error);
+                                }
+                            }
+                        }
+                    }
+                });
+
                 Method release = Camera.class.getDeclaredMethod("release");
                 XposedBridge.hookMethod(release, new XC_MethodHook() {
                     @Override
@@ -599,6 +913,7 @@ public final class CameraHookManager {
         private Surface cameraSinkSurface;
         private VideoFrameFeeder feeder;
         private CameraPreviewRenderer renderer;
+        private String activeVideoPath;
 
         CameraSession(SurfaceTexture guestTexture) {
             this.guestTexture = guestTexture;
@@ -640,18 +955,30 @@ public final class CameraHookManager {
             }
             // Decoder writes once into an EGL input; renderer applies transforms
             // and fans the same decoded frame out to the guest output Surface.
-            renderer = new CameraPreviewRenderer(
-                    java.util.Collections.singletonList(decoderSurface),
-                    mirrorFront, rotationDegrees);
-            feeder = new VideoFrameFeeder(path, renderer.getInputSurface());
-            feeder.start();
+            activeVideoPath = path;
+            if (renderer == null) {
+                renderer = new CameraPreviewRenderer(
+                        java.util.Collections.singletonList(decoderSurface),
+                        mirrorFront, rotationDegrees);
+            }
+            resumeVideo();
         }
 
-        void stop() {
+        void pauseVideo() {
             if (feeder != null) {
                 feeder.stop();
                 feeder = null;
             }
+        }
+
+        void resumeVideo() {
+            if (renderer == null || feeder != null || TextUtils.isEmpty(activeVideoPath)) return;
+            feeder = new VideoFrameFeeder(activeVideoPath, renderer.getInputSurface());
+            feeder.start();
+        }
+
+        void stop() {
+            pauseVideo();
             if (renderer != null) {
                 renderer.stop();
                 renderer = null;

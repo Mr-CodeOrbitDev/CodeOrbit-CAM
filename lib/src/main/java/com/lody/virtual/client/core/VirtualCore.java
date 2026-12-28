@@ -51,6 +51,7 @@ import com.lody.virtual.server.interfaces.IAppRequestListener;
 import com.lody.virtual.server.interfaces.IPackageObserver;
 import com.lody.virtual.server.interfaces.IUiCallback;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Comparator;
@@ -412,8 +413,37 @@ public final class VirtualCore {
         }
     }
 
+    /**
+     * The bundled SandHook/Epic runtime has not been validated on ART 14+.
+     * Apply a one-time safe default on API 34+; an advanced Settings toggle can
+     * still remove .disable_xposed for deliberate testing on a recoverable device.
+     */
     public boolean isXposedEnabled() {
-        return !VirtualCore.get().getContext().getFileStreamPath(".disable_xposed").exists();
+        Context appContext = context;
+        if (appContext == null) return false;
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            File appliedMarker = appContext.getFileStreamPath(".api34_xposed_default_applied");
+            File disabledFlag = appContext.getFileStreamPath(".disable_xposed");
+            if (!appliedMarker.exists()) {
+                try {
+                    if (!disabledFlag.exists()
+                            && !disabledFlag.createNewFile()
+                            && !disabledFlag.exists()) {
+                        return false;
+                    }
+                    if (!appliedMarker.createNewFile() && !appliedMarker.exists()) {
+                        return false;
+                    }
+                } catch (IOException error) {
+                    Log.e("VirtualCore", "Unable to apply safe Exposed runtime default", error);
+                    return false;
+                }
+            }
+            // If the marker could not be persisted, fail closed rather than enabling hooks.
+            if (!appliedMarker.exists()) return false;
+        }
+        return !appContext.getFileStreamPath(".disable_xposed").exists();
     }
 
     public boolean isAppInstalled(String pkg) {

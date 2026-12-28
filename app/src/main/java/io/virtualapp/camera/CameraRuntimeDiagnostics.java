@@ -8,6 +8,7 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Build;
 
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.compat.BuildCompat;
 
 import java.util.Locale;
 
@@ -33,6 +34,12 @@ public final class CameraRuntimeDiagnostics {
         report.append("Virtual package: ").append(valueOrUnknown(processPackage)).append('\n');
         report.append("Hook status: ").append(valueOrUnknown(hookStatus)).append('\n');
 
+        if (Build.VERSION.SDK_INT >= 34) {
+            report.append("APK parser: public PackageManager metadata + decoded manifests; legacy hidden PackageParser component adapter still present\n");
+        } else {
+            report.append("APK parser: legacy PackageParser compatibility path\n");
+        }
+
         boolean xposedEnabled = false;
         try {
             xposedEnabled = VirtualCore.get().isXposedEnabled();
@@ -46,12 +53,21 @@ public final class CameraRuntimeDiagnostics {
         if (Build.VERSION.SDK_INT >= 34) {
             report.append("ART compatibility: experimental; bundled Exposed/Epic hooks are not validated on API 34+\n");
             report.append("Camera hook safety: ")
-                    .append(xposedEnabled ? "runtime enabled but unverified" : "disabled; no hooks installed")
+                    .append(xposedEnabled
+                            ? "hooks may be installed, but ART compatibility is unverified"
+                            : "disabled by the Android 14+ safety default; camera replacement is inactive")
                     .append('\n');
-            report.append("Camera2 routing: capability discovery only; output interception is not implemented\n");
         } else {
             report.append("ART compatibility: legacy runtime path (device validation still required)\n");
         }
+        report.append("Camera1 routing: setPreviewTexture / setPreviewDisplay interception is implemented; device validation required\n");
+        report.append("Camera2 routing: legacy Surface, OutputConfiguration and SessionConfiguration interception is implemented; device validation required\n");
+        if (BuildCompat.isAndroid17()) {
+            report.append("Camera2 dynamic updates: API 37 hook registers new guest surfaces with EGL and retires replaced outputs after successful updates; ART hook runtime required; device validation required\n");
+        } else {
+            report.append("Camera2 dynamic updates: requires Android 17 (API 37)\n");
+        }
+        report.append("Video source: app-private copied file; decoder and EGL fan-out are runtime-dependent\n");
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             appendCamera2(report, context);
