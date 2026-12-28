@@ -13,14 +13,11 @@ import java.util.Locale;
 
 /** Collects non-invasive camera/runtime diagnostics for support reports. */
 public final class CameraRuntimeDiagnostics {
-
-    private CameraRuntimeDiagnostics() {
-    }
+    private CameraRuntimeDiagnostics() { }
 
     public static String collect(Context context, String processPackage, String hookStatus) {
         StringBuilder report = new StringBuilder();
-        report.append("Device: ")
-                .append(Build.MANUFACTURER).append(' ')
+        report.append("Device: ").append(Build.MANUFACTURER).append(' ')
                 .append(Build.MODEL).append('\n');
         report.append("Android: ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
@@ -36,13 +33,24 @@ public final class CameraRuntimeDiagnostics {
         report.append("Virtual package: ").append(valueOrUnknown(processPackage)).append('\n');
         report.append("Hook status: ").append(valueOrUnknown(hookStatus)).append('\n');
 
+        boolean xposedEnabled = false;
         try {
+            xposedEnabled = VirtualCore.get().isXposedEnabled();
             report.append("Exposed/Xposed runtime: ")
-                    .append(VirtualCore.get().isXposedEnabled() ? "enabled" : "disabled")
-                    .append('\n');
+                    .append(xposedEnabled ? "enabled" : "disabled").append('\n');
         } catch (Throwable error) {
             report.append("Exposed/Xposed runtime: unavailable (")
                     .append(error.getClass().getSimpleName()).append(")\n");
+        }
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            report.append("ART compatibility: experimental; bundled Exposed/Epic hooks are not validated on API 34+\n");
+            report.append("Camera hook safety: ")
+                    .append(xposedEnabled ? "runtime enabled but unverified" : "disabled; no hooks installed")
+                    .append('\n');
+            report.append("Camera2 routing: capability discovery only; output interception is not implemented\n");
+        } else {
+            report.append("ART compatibility: legacy runtime path (device validation still required)\n");
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -65,12 +73,10 @@ public final class CameraRuntimeDiagnostics {
             for (String cameraId : cameraIds) {
                 CameraCharacteristics characteristics = manager.getCameraCharacteristics(cameraId);
                 Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
-                Integer level = characteristics.get(
-                        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+                Integer level = characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
                 report.append("  Camera ").append(cameraId)
                         .append(": facing=").append(facingName(facing))
                         .append(", hardwareLevel=").append(levelName(level));
-
                 StreamConfigurationMap map = characteristics.get(
                         CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
                 if (map != null) {
@@ -82,8 +88,7 @@ public final class CameraRuntimeDiagnostics {
                         int limit = Math.min(sizes.length, 8);
                         for (int i = 0; i < limit; i++) {
                             if (i > 0) report.append(';');
-                            report.append(sizes[i].getWidth()).append('x')
-                                    .append(sizes[i].getHeight());
+                            report.append(sizes[i].getWidth()).append('x').append(sizes[i].getHeight());
                         }
                         if (sizes.length > limit) report.append(";...");
                     }
@@ -111,18 +116,12 @@ public final class CameraRuntimeDiagnostics {
     private static String levelName(Integer level) {
         if (level == null) return "unknown";
         switch (level) {
-            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY:
-                return "LEGACY";
-            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED:
-                return "LIMITED";
-            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL:
-                return "FULL";
-            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3:
-                return "LEVEL_3";
-            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL:
-                return "EXTERNAL";
-            default:
-                return String.format(Locale.US, "value-%d", level);
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY: return "LEGACY";
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED: return "LIMITED";
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL: return "FULL";
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3: return "LEVEL_3";
+            case CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL: return "EXTERNAL";
+            default: return String.format(Locale.US, "value-%d", level);
         }
     }
 
