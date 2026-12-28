@@ -278,7 +278,7 @@ public final class CameraHookManager {
                     }
                 });
 
-                Method close = CameraDevice.class.getDeclaredMethod("close");
+                Method close = impl.getDeclaredMethod("close");
                 XposedBridge.hookMethod(close, new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam param) {
                         stopCamera2Session(param.thisObject);
