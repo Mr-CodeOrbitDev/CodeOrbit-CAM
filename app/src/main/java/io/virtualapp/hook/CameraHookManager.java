@@ -225,11 +225,8 @@ public final class CameraHookManager {
                                 if (guestOutputs.isEmpty()) return;
                                 stopCamera2Session(param.thisObject);
                                 try {
-                                    Camera2Session session = new Camera2Session(param.thisObject, guestOutputs);
-                                    if (!session.start(manager.videoPath, manager.mirrorFront && isFrontCamera(manager.appContext, param.thisObject), manager.rotationDegrees)) {
-                                        session.stop();
-                                        return;
-                                    }
+                                    Camera2Session session = createCamera2Session(param.thisObject, guestOutputs, manager);
+                                    if (session == null) return;
                                     java.util.Map<Surface, Surface> replacements = new java.util.HashMap<>();
                                     for (int i = 0; i < guestOutputs.size(); i++) {
                                         replacements.put(guestOutputs.get(i), session.getCameraSurfaces().get(i));
