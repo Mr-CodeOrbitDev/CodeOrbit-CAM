@@ -64,9 +64,13 @@ public class BuildCompat {
         return isAndroidLevel(36);
     }
 
-    /** Android 17 (API 37), including API 37 preview builds running on API 36. */
+    /**
+     * Android 17 (API 37), including Android 17 preview builds that report
+     * API 36 with a non-zero PREVIEW_SDK_INT.
+     */
     public static boolean isAndroid17() {
-        return Build.VERSION.SDK_INT >= 37;
+        return Build.VERSION.SDK_INT >= 37
+                || (Build.VERSION.SDK_INT == 36 && getPreviewSDKInt() > 0);
     }
 
     private static boolean isAndroidLevelPreview(int level) {
