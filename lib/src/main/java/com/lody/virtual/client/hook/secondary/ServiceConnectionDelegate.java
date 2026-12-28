@@ -106,7 +106,7 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {
         if (BuildCompat.isAndroid17() && code == IBinder.FIRST_CALL_TRANSACTION) {
-            data.enforceInterface(DESCRIPTOR);
+            data.enforceInterface("android.app.IServiceConnection");
             ComponentName name = null;
             if (data.readInt() != 0) {
                 name = ComponentName.CREATOR.createFromParcel(data);
