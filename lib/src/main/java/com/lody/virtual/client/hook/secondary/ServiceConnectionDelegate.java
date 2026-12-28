@@ -17,6 +17,7 @@ import java.lang.reflect.Method;
 import com.lody.virtual.client.VClientImpl;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.helper.collection.ArrayMap;
+import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.server.IBinderDelegateService;
 
 import mirror.android.app.ActivityThread;
@@ -104,7 +105,7 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     @Override
     public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {
-        if (Build.VERSION.SDK_INT >= 37 && code == IBinder.FIRST_CALL_TRANSACTION) {
+        if (BuildCompat.isAndroid17() && code == IBinder.FIRST_CALL_TRANSACTION) {
             data.enforceInterface("android.app.IServiceConnection");
             ComponentName name = null;
             if (data.readInt() != 0) {
@@ -135,7 +136,7 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
             }
         }
 
-        if (Build.VERSION.SDK_INT >= 37 && invokeApi37Connected(name, service, sessionBinder, dead)) {
+        if (BuildCompat.isAndroid17() && invokeApi37Connected(name, service, sessionBinder, dead)) {
             return;
         }
         if (Build.VERSION.SDK_INT >= 26) {
