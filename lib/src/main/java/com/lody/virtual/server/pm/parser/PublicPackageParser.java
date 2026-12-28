@@ -328,9 +328,10 @@ final class PublicPackageParser {
                 if ("activity".equals(tag) || "activity-alias".equals(tag)
                         || "receiver".equals(tag) || "service".equals(tag)
                         || "provider".equals(tag)) {
-                    currentTag = "activity-alias".equals(tag) ? "activity" : tag;
+                    currentTag = tag;
+                    String kind = "activity-alias".equals(tag) ? "activity" : tag;
                     String name = pull.getAttributeValue(ANDROID_NS, "name");
-                    current = index.get(key(currentTag, name, target.packageName));
+                    current = index.get(key(kind, name, target.packageName));
                 } else if ("intent-filter".equals(tag) && current != null) {
                     active = newIntentInfo(parser, current);
                     String priority = pull.getAttributeValue(ANDROID_NS, "priority");
