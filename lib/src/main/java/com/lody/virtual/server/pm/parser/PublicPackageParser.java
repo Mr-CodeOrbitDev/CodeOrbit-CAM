@@ -99,9 +99,26 @@ final class PublicPackageParser {
             flags |= PackageManager.GET_SIGNATURES;
         }
 
-        PackageInfo baseInfo = packageManager.getPackageArchiveInfo(baseApk.getAbsolutePath(), flags);
+        // Installed split packages must be read as one PackageInfo. Some Android
+        // releases return null or incomplete metadata from getPackageArchiveInfo()
+        // when it is called on an individual config/feature split APK. Prefer the
+        // PackageManager's already-validated installed package record when the
+        // supplied source directory is an installed package directory.
+        PackageInfo installedInfo = findInstalledPackageInfo(packageManager, input, baseApk, flags);
+        boolean usingInstalledInfo = installedInfo != null;
+        PackageInfo baseInfo = usingInstalledInfo
+                ? installedInfo
+                : packageManager.getPackageArchiveInfo(baseApk.getAbsolutePath(), flags);
         if (baseInfo == null || baseInfo.packageName == null) {
             throw new IOException("Android PackageManager could not parse base APK: " + baseApk);
+        }
+
+        if (usingInstalledInfo && baseInfo.applicationInfo != null
+                && baseInfo.applicationInfo.splitSourceDirs != null) {
+            splitApks.clear();
+            for (String splitPath : baseInfo.applicationInfo.splitSourceDirs) {
+                if (splitPath != null) splitApks.add(new File(splitPath));
+            }
         }
 
         List<ManifestData> manifests = new ArrayList<>();
@@ -110,13 +127,19 @@ final class PublicPackageParser {
         List<String> splitPaths = new ArrayList<>();
 
         for (File split : splitApks) {
-            PackageInfo splitInfo = packageManager.getPackageArchiveInfo(split.getAbsolutePath(), flags);
-            if (splitInfo == null || !baseInfo.packageName.equals(splitInfo.packageName)) {
-                throw new IOException("Split APK cannot be validated by public PackageManager API: " + split);
+            PackageInfo splitInfo = null;
+            if (!usingInstalledInfo) {
+                splitInfo = packageManager.getPackageArchiveInfo(split.getAbsolutePath(), flags);
+                if (splitInfo == null || !baseInfo.packageName.equals(splitInfo.packageName)) {
+                    throw new IOException("Split APK cannot be validated by public PackageManager API: " + split);
+                }
+                if (splitInfo.versionCode != baseInfo.versionCode
+                        || !sameSigners(readSignatures(baseInfo), readSignatures(splitInfo))) {
+                    throw new SecurityException("Split APK package version or signer does not match base APK: " + split);
+                }
             }
-            if (splitInfo.versionCode != baseInfo.versionCode
-                    || !sameSigners(readSignatures(baseInfo), readSignatures(splitInfo))) {
-                throw new SecurityException("Split APK package version or signer does not match base APK: " + split);
+            if (!split.isFile() || !split.canRead()) {
+                throw new IOException("Installed split APK is missing or unreadable: " + split);
             }
             ManifestData splitManifest = readManifest(split);
             if (splitManifest.splitName == null || splitManifest.splitName.length() == 0) {
@@ -128,7 +151,7 @@ final class PublicPackageParser {
             splitNames.add(splitManifest.splitName);
             splitPaths.add(split.getAbsolutePath());
             manifests.add(splitManifest);
-            mergePackageInfo(baseInfo, splitInfo);
+            if (splitInfo != null) mergePackageInfo(baseInfo, splitInfo);
         }
 
         PackageParser parser = new PackageParser();
@@ -194,6 +217,29 @@ final class PublicPackageParser {
         result.signingInfo = baseInfo.signingInfo;
         result.mSignatures = signatures;
         return result;
+    }
+
+    private static PackageInfo findInstalledPackageInfo(PackageManager packageManager,
+                                                         File input, File baseApk, int flags) {
+        if (input == null || !input.isDirectory()) return null;
+        try {
+            String expectedBase = baseApk.getCanonicalPath();
+            String expectedDirectory = input.getCanonicalPath();
+            List<PackageInfo> installed = packageManager.getInstalledPackages(flags);
+            if (installed == null) return null;
+            for (PackageInfo info : installed) {
+                if (info == null || info.applicationInfo == null
+                        || info.applicationInfo.sourceDir == null) continue;
+                File source = new File(info.applicationInfo.sourceDir);
+                if (expectedBase.equals(source.getCanonicalPath())
+                        && expectedDirectory.equals(source.getParentFile().getCanonicalPath())) {
+                    return packageManager.getPackageInfo(info.packageName, flags);
+                }
+            }
+        } catch (Throwable error) {
+            android.util.Log.w(TAG, "Unable to resolve installed split package metadata; using archive parser", error);
+        }
+        return null;
     }
 
     private static boolean sameSigners(Signature[] first, Signature[] second) {
