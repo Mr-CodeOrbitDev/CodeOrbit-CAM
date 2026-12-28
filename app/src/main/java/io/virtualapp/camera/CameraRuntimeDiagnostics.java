@@ -8,6 +8,7 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Build;
 
 import com.lody.virtual.client.core.VirtualCore;
+import com.lody.virtual.helper.compat.BuildCompat;
 
 import java.util.Locale;
 
@@ -34,7 +35,7 @@ public final class CameraRuntimeDiagnostics {
         report.append("Hook status: ").append(valueOrUnknown(hookStatus)).append('\n');
 
         if (Build.VERSION.SDK_INT >= 34) {
-            report.append("APK parser: public PackageManager archive metadata + decoded binary manifest; direct hidden PackageParser reflection bypassed\n");
+            report.append("APK parser: public PackageManager metadata + decoded manifests; legacy hidden PackageParser component adapter still present\n");
         } else {
             report.append("APK parser: legacy PackageParser compatibility path\n");
         }
@@ -61,7 +62,7 @@ public final class CameraRuntimeDiagnostics {
         }
         report.append("Camera1 routing: setPreviewTexture / setPreviewDisplay interception is implemented; device validation required\n");
         report.append("Camera2 routing: legacy Surface, OutputConfiguration and SessionConfiguration interception is implemented; device validation required\n");
-        if (Build.VERSION.SDK_INT >= 37) {
+        if (BuildCompat.isAndroid17()) {
             report.append("Camera2 dynamic updates: API 37 hook registers new guest surfaces with EGL and retires replaced outputs after successful updates; ART hook runtime required; device validation required\n");
         } else {
             report.append("Camera2 dynamic updates: requires Android 17 (API 37)\n");
