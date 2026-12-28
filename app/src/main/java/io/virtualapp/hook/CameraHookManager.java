@@ -137,11 +137,8 @@ public final class CameraHookManager {
                             if (guestOutputs.isEmpty()) return;
                             stopCamera2Session(param.thisObject);
                             try {
-                                Camera2Session session = new Camera2Session(param.thisObject, guestOutputs);
-                                if (!session.start(manager.videoPath, manager.mirrorFront && isFrontCamera(manager.appContext, param.thisObject), manager.rotationDegrees)) {
-                                    session.stop();
-                                    return;
-                                }
+                                Camera2Session session = createCamera2Session(param.thisObject, guestOutputs, manager);
+                                if (session == null) return;
                                 CAMERA2_SESSIONS.put(param.thisObject, session);
                                 param.args[0] = session.getCameraSurfaces();
                                 Log.i(TAG, "Camera2 legacy session redirected; outputs=" + guestOutputs.size());
@@ -176,11 +173,8 @@ public final class CameraHookManager {
                                 if (guestOutputs.isEmpty()) return;
                                 stopCamera2Session(param.thisObject);
                                 try {
-                                    Camera2Session session = new Camera2Session(param.thisObject, guestOutputs);
-                                    if (!session.start(manager.videoPath, manager.mirrorFront && isFrontCamera(manager.appContext, param.thisObject), manager.rotationDegrees)) {
-                                        session.stop();
-                                        return;
-                                    }
+                                    Camera2Session session = createCamera2Session(param.thisObject, guestOutputs, manager);
+                                    if (session == null) return;
                                     java.util.Map<Surface, Surface> replacements = new java.util.HashMap<>();
                                     for (int i = 0; i < guestOutputs.size(); i++) {
                                         replacements.put(guestOutputs.get(i), session.getCameraSurfaces().get(i));
@@ -197,7 +191,6 @@ public final class CameraHookManager {
                                             }
                                         }
                                     }
-                                    CAMERA2_SESSIONS.put(param.thisObject, session);
                                     param.args[0] = routedConfigs;
                                     Log.i(TAG, "Camera2 OutputConfiguration session routed; outputs=" + guestOutputs.size());
                                 } catch (Throwable error) {
@@ -256,7 +249,6 @@ public final class CameraHookManager {
                                     if (original.getSessionParameters() != null) {
                                         routed.setSessionParameters(original.getSessionParameters());
                                     }
-                                    CAMERA2_SESSIONS.put(param.thisObject, session);
                                     param.args[0] = routed;
                                     Log.i(TAG, "Camera2 SessionConfiguration routed; outputs=" + guestOutputs.size());
                                 } catch (Throwable error) {
@@ -304,6 +296,23 @@ public final class CameraHookManager {
         } catch (Throwable error) {
             Log.w(TAG, "Unable to determine Camera2 lens facing; mirror disabled", error);
             return false;
+        }
+    }
+
+    private static Camera2Session createCamera2Session(Object device,
+            java.util.List<Surface> guestOutputs, CameraHookManager manager) throws Throwable {
+        Camera2Session session = new Camera2Session(device, guestOutputs);
+        try {
+            boolean mirror = manager.mirrorFront && isFrontCamera(manager.appContext, device);
+            if (!session.start(manager.videoPath, mirror, manager.rotationDegrees)) {
+                session.stop();
+                return null;
+            }
+            CAMERA2_SESSIONS.put(device, session);
+            return session;
+        } catch (Throwable error) {
+            session.stop();
+            throw error;
         }
     }
 
