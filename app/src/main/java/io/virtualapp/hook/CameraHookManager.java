@@ -2,13 +2,17 @@ package io.virtualapp.hook;
 
 import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.graphics.Rect;
 import android.hardware.Camera;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Surface;
+import android.view.SurfaceHolder;
 
 import java.io.File;
 import java.lang.reflect.Method;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.util.concurrent.ConcurrentHashMap;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -168,6 +172,86 @@ public final class CameraHookManager {
                     }
                 });
 
+
+                // Camera1 apps using SurfaceView call setPreviewDisplay instead
+                // of setPreviewTexture. Give the camera a private sink holder,
+                // while the decoder renders into the app's original Surface.
+                Method setPreviewDisplay = Camera.class.getDeclaredMethod(
+                        "setPreviewDisplay", SurfaceHolder.class);
+                XposedBridge.hookMethod(setPreviewDisplay, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        CameraHookManager manager = instance;
+                        if (manager == null || !manager.enabledForProcess
+                                || !(param.thisObject instanceof Camera)
+                                || param.args == null || param.args.length != 1
+                                || !(param.args[0] instanceof SurfaceHolder)) {
+                            return;
+                        }
+
+                        Camera camera = (Camera) param.thisObject;
+                        SurfaceHolder guestHolder = (SurfaceHolder) param.args[0];
+                        Surface guestSurface;
+                        try {
+                            guestSurface = guestHolder.getSurface();
+                        } catch (Throwable error) {
+                            Log.e(TAG, "Unable to read guest SurfaceHolder surface", error);
+                            return;
+                        }
+                        if (guestSurface == null || !guestSurface.isValid()) {
+                            Log.w(TAG, "SurfaceHolder preview is not ready; keeping original preview");
+                            return;
+                        }
+
+                        stopCameraSession(camera);
+                        try {
+                            CameraSession session = new CameraSession(guestSurface, false);
+                            if (!session.prepareCameraSink()) {
+                                session.stop();
+                                return;
+                            }
+                            Surface sinkSurface = new Surface(session.getCameraSink());
+                            if (!sinkSurface.isValid()) {
+                                sinkSurface.release();
+                                session.stop();
+                                return;
+                            }
+                            session.setCameraSinkSurface(sinkSurface);
+                            SurfaceHolder sinkHolder = createSinkHolder(guestHolder, sinkSurface);
+                            CAMERA_SESSIONS.put(camera, session);
+                            param.args[0] = sinkHolder;
+                        } catch (Throwable error) {
+                            Log.e(TAG, "Unable to create Camera1 SurfaceHolder sink", error);
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!(param.thisObject instanceof Camera)) {
+                            return;
+                        }
+                        Camera camera = (Camera) param.thisObject;
+                        CameraSession session = CAMERA_SESSIONS.get(camera);
+                        CameraHookManager manager = instance;
+                        if (session == null) {
+                            return;
+                        }
+                        if (param.hasThrowable() || manager == null
+                                || !manager.enabledForProcess) {
+                            stopCameraSession(camera);
+                            return;
+                        }
+                        try {
+                            session.start(manager.videoPath);
+                            Log.i(TAG, "Camera1 SurfaceHolder preview redirected for "
+                                    + manager.processPackage);
+                        } catch (Throwable error) {
+                            stopCameraSession(camera);
+                            Log.e(TAG, "Camera1 SurfaceHolder video feeder could not start", error);
+                        }
+                    }
+                });
+
                 Method release = Camera.class.getDeclaredMethod("release");
                 XposedBridge.hookMethod(release, new XC_MethodHook() {
                     @Override
@@ -188,6 +272,24 @@ public final class CameraHookManager {
         }
     }
 
+
+    private static SurfaceHolder createSinkHolder(
+            SurfaceHolder original, Surface sinkSurface) {
+        return (SurfaceHolder) Proxy.newProxyInstance(
+                SurfaceHolder.class.getClassLoader(),
+                new Class<?>[]{SurfaceHolder.class},
+                (proxy, method, args) -> {
+                    if ("getSurface".equals(method.getName())) {
+                        return sinkSurface;
+                    }
+                    try {
+                        return method.invoke(original, args);
+                    } catch (InvocationTargetException error) {
+                        throw error.getCause();
+                    }
+                });
+    }
+
     private static void stopCameraSession(Camera camera) {
         CameraSession old = CAMERA_SESSIONS.remove(camera);
         if (old != null) {
@@ -197,13 +299,28 @@ public final class CameraHookManager {
 
     private static final class CameraSession {
         private final SurfaceTexture guestTexture;
+        private final Surface guestSurface;
+        private final boolean ownsGuestSurface;
         private SurfaceTexture cameraSink;
         private SurfaceTextureDrain cameraSinkDrain;
         private Surface decoderSurface;
+        private Surface cameraSinkSurface;
         private VideoFrameFeeder feeder;
 
         CameraSession(SurfaceTexture guestTexture) {
             this.guestTexture = guestTexture;
+            this.guestSurface = null;
+            this.ownsGuestSurface = true;
+        }
+
+        CameraSession(Surface guestSurface, boolean ownsGuestSurface) {
+            this.guestTexture = null;
+            this.guestSurface = guestSurface;
+            this.ownsGuestSurface = ownsGuestSurface;
+        }
+
+        void setCameraSinkSurface(Surface surface) {
+            cameraSinkSurface = surface;
         }
 
         boolean prepareCameraSink() {
@@ -217,11 +334,15 @@ public final class CameraHookManager {
         }
 
         void start(String path) {
-            if (guestTexture == null || cameraSink == null || TextUtils.isEmpty(path)) {
-                throw new IllegalStateException("Preview texture or video path is unavailable");
+            if (cameraSink == null || TextUtils.isEmpty(path)) {
+                throw new IllegalStateException("Camera sink or video path is unavailable");
             }
-            decoderSurface = new Surface(guestTexture);
-            if (!decoderSurface.isValid()) {
+            if (guestTexture != null && decoderSurface == null) {
+                decoderSurface = new Surface(guestTexture);
+            } else if (guestSurface != null) {
+                decoderSurface = guestSurface;
+            }
+            if (decoderSurface == null || !decoderSurface.isValid()) {
                 throw new IllegalStateException("Guest preview Surface is invalid");
             }
             feeder = new VideoFrameFeeder(path, decoderSurface);
@@ -233,9 +354,13 @@ public final class CameraHookManager {
                 feeder.stop();
                 feeder = null;
             }
-            if (decoderSurface != null) {
+            if (decoderSurface != null && ownsGuestSurface) {
                 decoderSurface.release();
-                decoderSurface = null;
+            }
+            decoderSurface = null;
+            if (cameraSinkSurface != null) {
+                cameraSinkSurface.release();
+                cameraSinkSurface = null;
             }
             if (cameraSinkDrain != null) {
                 cameraSinkDrain.stop();
