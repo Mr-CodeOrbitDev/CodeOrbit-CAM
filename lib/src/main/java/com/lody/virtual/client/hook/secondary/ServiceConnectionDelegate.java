@@ -136,14 +136,48 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
             }
         }
 
-        if (BuildCompat.isAndroid17() && invokeApi37Connected(name, service, sessionBinder, dead)) {
-            return;
+        if (BuildCompat.isAndroid17()) {
+            if (invokeApi37Connected(name, service, sessionBinder, dead)) {
+                return;
+            }
+            // Some OEM builds may retain only the legacy callback. Never call the
+            // old 3-argument mirror signature on API 37 because that transaction
+            // signature may no longer exist.
+            if (invokeLegacyConnected(name, service)) {
+                return;
+            }
+            throw new RemoteException("No compatible IServiceConnection callback found on Android 17");
         }
         if (Build.VERSION.SDK_INT >= 26) {
             IServiceConnectionO.connected.call(mConn, name, service, dead);
         } else {
             mConn.connected(name, service);
         }
+    }
+
+    private boolean invokeLegacyConnected(ComponentName name, IBinder service)
+            throws RemoteException {
+        if (mConn == null) return false;
+        for (Method method : mConn.getClass().getMethods()) {
+            Class<?>[] types = method.getParameterTypes();
+            if (!"connected".equals(method.getName()) || types.length != 2
+                    || !types[0].isAssignableFrom(ComponentName.class)
+                    || !types[1].isAssignableFrom(IBinder.class)) {
+                continue;
+            }
+            try {
+                method.invoke(mConn, name, service);
+                return true;
+            } catch (InvocationTargetException error) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                throw new RemoteException("Legacy IServiceConnection callback failed: "
+                        + cause.getMessage());
+            } catch (Throwable error) {
+                throw new RemoteException("Legacy IServiceConnection callback failed: "
+                        + error.getMessage());
+            }
+        }
+        return false;
     }
 
     private boolean invokeApi37Connected(ComponentName name, IBinder service,
