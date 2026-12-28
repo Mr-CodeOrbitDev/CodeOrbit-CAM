@@ -145,6 +145,65 @@ public final class CameraHookManager {
                     });
                 }
 
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    for (Method method : impl.getDeclaredMethods()) {
+                        Class<?>[] types = method.getParameterTypes();
+                        if (!"createCaptureSessionByOutputConfigurations".equals(method.getName())
+                                || types.length == 0
+                                || !java.util.List.class.isAssignableFrom(types[0])) continue;
+                        XposedBridge.hookMethod(method, new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam param) {
+                                CameraHookManager manager = instance;
+                                if (manager == null || !manager.enabledForProcess
+                                        || param.args == null || param.args.length == 0
+                                        || !(param.args[0] instanceof java.util.List<?>)) return;
+                                java.util.List<?> originalConfigs = (java.util.List<?>) param.args[0];
+                                java.util.List<Surface> guestOutputs = new java.util.ArrayList<>();
+                                for (Object item : originalConfigs) {
+                                    if (item instanceof OutputConfiguration) {
+                                        for (Surface surface : ((OutputConfiguration) item).getSurfaces()) {
+                                            if (surface != null && !guestOutputs.contains(surface)) guestOutputs.add(surface);
+                                        }
+                                    }
+                                }
+                                if (guestOutputs.isEmpty()) return;
+                                stopCamera2Session(param.thisObject);
+                                try {
+                                    Camera2Session session = new Camera2Session(param.thisObject, guestOutputs);
+                                    if (!session.start(manager.videoPath, manager.rotationDegrees)) {
+                                        session.stop();
+                                        return;
+                                    }
+                                    java.util.Map<Surface, Surface> replacements = new java.util.HashMap<>();
+                                    for (int i = 0; i < guestOutputs.size(); i++) {
+                                        replacements.put(guestOutputs.get(i), session.getCameraSurfaces().get(i));
+                                    }
+                                    java.util.List<OutputConfiguration> routedConfigs = new java.util.ArrayList<>();
+                                    for (Object item : originalConfigs) {
+                                        if (!(item instanceof OutputConfiguration)) continue;
+                                        OutputConfiguration output = (OutputConfiguration) item;
+                                        for (Surface surface : output.getSurfaces()) {
+                                            Surface sink = replacements.get(surface);
+                                            if (sink != null) {
+                                                OutputConfiguration replacement = new OutputConfiguration(sink);
+                                                String physicalId = output.getPhysicalCameraId();
+                                                if (physicalId != null) replacement.setPhysicalCameraId(physicalId);
+                                                routedConfigs.add(replacement);
+                                            }
+                                        }
+                                    }
+                                    CAMERA2_SESSIONS.put(param.thisObject, session);
+                                    param.args[0] = routedConfigs;
+                                    Log.i(TAG, "Camera2 OutputConfiguration session routed; outputs=" + guestOutputs.size());
+                                } catch (Throwable error) {
+                                    stopCamera2Session(param.thisObject);
+                                    Log.e(TAG, "Camera2 OutputConfiguration routing failed", error);
+                                }
+                            }
+                        });
+                    }
+                }
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     for (Method method : impl.getDeclaredMethods()) {
                         Class<?>[] types = method.getParameterTypes();
