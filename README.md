@@ -39,6 +39,7 @@ Initial compatibility work has been ported from the BlackBoxReborn research find
 
 - The current `PackageParserCompat34` path still relies on hidden `android.content.pm.PackageParser` reflection. It needs a complete public-API APK parser that preserves component metadata, intent filters, permissions, signing information, and split-APK handling.
 - The current Exposed/Epic hook backend is not validated on Android 14–17 and is disabled by default on API 34+. Camera replacement therefore cannot yet be claimed to work on Android 17.
+- Android 17's new `CameraCaptureSession.updateOutputConfigurations()` path is not yet intercepted. Apps that dynamically add or remove camera output surfaces may bypass the current session-creation routing.
 
 CI compilation and real-device testing are separate gates. The target device for final validation is Realme 12 Pro (RMX3842); no Android 17 device test has been completed yet.
 
