@@ -424,16 +424,24 @@ public final class VirtualCore {
 
         if (Build.VERSION.SDK_INT >= 34) {
             File appliedMarker = appContext.getFileStreamPath(".api34_xposed_default_applied");
+            File disabledFlag = appContext.getFileStreamPath(".disable_xposed");
             if (!appliedMarker.exists()) {
-                File disabledFlag = appContext.getFileStreamPath(".disable_xposed");
                 try {
-                    if (!disabledFlag.exists()) disabledFlag.createNewFile();
-                    appliedMarker.createNewFile();
+                    if (!disabledFlag.exists()
+                            && !disabledFlag.createNewFile()
+                            && !disabledFlag.exists()) {
+                        return false;
+                    }
+                    if (!appliedMarker.createNewFile() && !appliedMarker.exists()) {
+                        return false;
+                    }
                 } catch (IOException error) {
                     Log.e("VirtualCore", "Unable to apply safe Exposed runtime default", error);
                     return false;
                 }
             }
+            // If the marker could not be persisted, fail closed rather than enabling hooks.
+            if (!appliedMarker.exists()) return false;
         }
         return !appContext.getFileStreamPath(".disable_xposed").exists();
     }
