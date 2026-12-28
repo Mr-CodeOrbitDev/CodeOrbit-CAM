@@ -463,6 +463,23 @@ class MethodProxies {
                 return method.invoke(who, args);
             }
 
+            // System settings screens: hand straight to Android as the host app.
+            // Only callingPackage (args[1]) is replaced; callingFeatureId stays untouched.
+            if (intent.getAction() != null && intent.getAction().startsWith("android.settings.")) {
+                if (SCHEME_PACKAGE.equals(intent.getScheme())) {
+                    intent.setData(Uri.parse("package:" + getHostPkg()));
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
+                    args[1] = getHostPkg();
+                }
+                try {
+                    return method.invoke(who, args);
+                } catch (Throwable e) {
+                    VLog.e("VActivityManager", "Unable to open settings: %s", android.util.Log.getStackTraceString(e));
+                    return 0;
+                }
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
                 args[intentIndex - 1] = getHostPkg();
             }
