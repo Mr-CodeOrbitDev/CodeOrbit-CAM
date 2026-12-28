@@ -3,6 +3,9 @@ package io.virtualapp.hook;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CameraDevice;
 import java.util.Map;
 import android.os.Build;
 import android.text.TextUtils;
@@ -20,6 +23,7 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import com.lody.virtual.client.core.VirtualCore;
 import io.virtualapp.camera.CameraReplaceConfig;
+import io.virtualapp.camera.SurfaceTextureDrain;
 import io.virtualapp.camera.CameraPreviewRenderer;
 import io.virtualapp.camera.SurfaceTextureDrain;
 import io.virtualapp.camera.VideoFrameFeeder;
@@ -35,6 +39,11 @@ public final class CameraHookManager {
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Camera, Boolean> CAMERA_FRONT_FACING =
             new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Object, Camera2Session> CAMERA2_SESSIONS =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Surface, Surface> CAMERA2_SURFACE_MAP =
+            new ConcurrentHashMap<>();
+    private static volatile boolean camera2HookInstalled;
 
     private static volatile CameraHookManager instance;
     private static volatile boolean camera1HookInstalled;
@@ -87,6 +96,134 @@ public final class CameraHookManager {
         }
         manager.installCameraOpenHooks();
         manager.installCamera1Hooks();
+        manager.installCamera2Hooks();
+    }
+
+    /**
+     * Camera2 legacy List<Surface> session routing. Each guest output is replaced
+     * with a private drain Surface; decoded frames are rendered to the original
+     * guest surfaces by the shared EGL renderer.
+     */
+    private void installCamera2Hooks() {
+        if (camera2HookInstalled) return;
+        synchronized (HOOK_LOCK) {
+            if (camera2HookInstalled) return;
+            try {
+                Class<?> impl = Class.forName("android.hardware.camera2.impl.CameraDeviceImpl");
+                for (Method method : impl.getDeclaredMethods()) {
+                    if (!"createCaptureSession".equals(method.getName())
+                            || method.getParameterTypes().length == 0
+                            || !java.util.List.class.isAssignableFrom(method.getParameterTypes()[0])) {
+                        continue;
+                    }
+                    XposedBridge.hookMethod(method, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam param) {
+                            CameraHookManager manager = instance;
+                            if (manager == null || !manager.enabledForProcess
+                                    || param.args == null || param.args.length == 0
+                                    || !(param.args[0] instanceof java.util.List<?>)) return;
+                            java.util.List<?> raw = (java.util.List<?>) param.args[0];
+                            java.util.List<Surface> guestOutputs = new java.util.ArrayList<>();
+                            for (Object item : raw) if (item instanceof Surface) guestOutputs.add((Surface) item);
+                            if (guestOutputs.isEmpty()) return;
+                            stopCamera2Session(param.thisObject);
+                            try {
+                                Camera2Session session = new Camera2Session(param.thisObject, guestOutputs);
+                                if (!session.start(manager.videoPath, manager.rotationDegrees)) {
+                                    session.stop();
+                                    return;
+                                }
+                                CAMERA2_SESSIONS.put(param.thisObject, session);
+                                param.args[0] = session.getCameraSurfaces();
+                                Log.i(TAG, "Camera2 legacy session redirected; outputs=" + guestOutputs.size());
+                            } catch (Throwable error) {
+                                Log.e(TAG, "Camera2 session routing failed; preserving original outputs", error);
+                            }
+                        }
+                    });
+                }
+
+                Method addTarget = CaptureRequest.Builder.class.getDeclaredMethod("addTarget", Surface.class);
+                XposedBridge.hookMethod(addTarget, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length != 1
+                                || !(param.args[0] instanceof Surface)) return;
+                        Surface replacement = CAMERA2_SURFACE_MAP.get((Surface) param.args[0]);
+                        if (replacement != null && replacement.isValid()) param.args[0] = replacement;
+                    }
+                });
+
+                Method close = CameraDevice.class.getDeclaredMethod("close");
+                XposedBridge.hookMethod(close, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        stopCamera2Session(param.thisObject);
+                    }
+                });
+                camera2HookInstalled = true;
+                Log.i(TAG, "Camera2 legacy session hooks installed");
+            } catch (Throwable error) {
+                Log.e(TAG, "Camera2 hooks unavailable; Camera2 replacement remains inactive", error);
+            }
+        }
+    }
+
+    private static void stopCamera2Session(Object device) {
+        Camera2Session session = CAMERA2_SESSIONS.remove(device);
+        if (session != null) session.stop();
+    }
+
+    private static final class Camera2Session {
+        private final Object device;
+        private final java.util.List<Surface> guestOutputs;
+        private final java.util.List<SurfaceTextureDrain> drains = new java.util.ArrayList<>();
+        private final java.util.List<android.graphics.SurfaceTexture> textures = new java.util.ArrayList<>();
+        private final java.util.List<Surface> cameraSurfaces = new java.util.ArrayList<>();
+        private CameraPreviewRenderer renderer;
+        private VideoFrameFeeder feeder;
+
+        Camera2Session(Object device, java.util.List<Surface> outputs) {
+            this.device = device;
+            guestOutputs = new java.util.ArrayList<>(outputs);
+        }
+
+        boolean start(String path, int rotationDegrees) {
+            if (TextUtils.isEmpty(path)) return false;
+            for (Surface guest : guestOutputs) {
+                if (guest == null || !guest.isValid()) throw new IllegalArgumentException("Invalid Camera2 output Surface");
+                SurfaceTextureDrain drain = new SurfaceTextureDrain();
+                android.graphics.SurfaceTexture texture = drain.createAndStart();
+                if (texture == null) throw new IllegalStateException("Camera2 sink texture unavailable");
+                Surface sink = new Surface(texture);
+                if (!sink.isValid()) throw new IllegalStateException("Camera2 sink Surface invalid");
+                drains.add(drain);
+                textures.add(texture);
+                cameraSurfaces.add(sink);
+                CAMERA2_SURFACE_MAP.put(guest, sink);
+            }
+            renderer = new CameraPreviewRenderer(guestOutputs, false, rotationDegrees);
+            feeder = new VideoFrameFeeder(path, renderer.getInputSurface());
+            feeder.start();
+            return true;
+        }
+
+        java.util.List<Surface> getCameraSurfaces() { return cameraSurfaces; }
+
+        void stop() {
+            if (feeder != null) { feeder.stop(); feeder = null; }
+            if (renderer != null) { renderer.stop(); renderer = null; }
+            for (int i = 0; i < guestOutputs.size(); i++) {
+                Surface guest = guestOutputs.get(i);
+                Surface sink = CAMERA2_SURFACE_MAP.remove(guest);
+                if (sink != null) sink.release();
+            }
+            for (android.graphics.SurfaceTexture texture : textures) {
+                try { texture.release(); } catch (Throwable ignored) { }
+            }
+            for (SurfaceTextureDrain drain : drains) drain.stop();
+            cameraSurfaces.clear();
+            textures.clear();
+            drains.clear();
+        }
     }
 
     private void installCameraOpenHooks() {
