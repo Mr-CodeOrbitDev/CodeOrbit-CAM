@@ -106,14 +106,14 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
     public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {
         if (BuildCompat.isAndroid17() && code == IBinder.FIRST_CALL_TRANSACTION) {
-            data.enforceInterface("android.app.IServiceConnection");
+            data.enforceInterface(DESCRIPTOR);
             ComponentName name = null;
             if (data.readInt() != 0) {
                 name = ComponentName.CREATOR.createFromParcel(data);
             }
             IBinder service = data.readStrongBinder();
             IBinder session = data.dataAvail() > 4 ? data.readStrongBinder() : null;
-            boolean dead = data.readInt() != 0;
+            boolean dead = data.readBoolean();
             connected(name, service, dead, session);
             if (reply != null) {
                 reply.writeNoException();
