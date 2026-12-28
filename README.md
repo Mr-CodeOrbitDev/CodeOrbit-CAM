@@ -37,9 +37,9 @@ Initial compatibility work has been ported from the BlackBoxReborn research find
 
 **This is not yet a full Android 17 compatibility certification.** Two core items still require work before claiming complete support:
 
-- The current `PackageParserCompat34` path still relies on hidden `android.content.pm.PackageParser` reflection. It needs a complete public-API APK parser that preserves component metadata, intent filters, permissions, signing information, and split-APK handling.
+- Android 14+ installation now uses a public-API parser path: `PackageManager.getPackageArchiveInfo()` supplies framework component/application/permission/signing metadata, while `apk-parser` decodes binary manifests so intent filters and split declarations are retained. Split archives are checked for matching package name, version, and signer before components are merged. This path does not reflect into hidden `android.content.pm.PackageParser`; if the platform PackageManager cannot parse an individual split archive, installation fails explicitly rather than silently dropping that split.
 - The current Exposed/Epic hook backend is not validated on Android 14–17 and is disabled by default on API 34+. Camera replacement therefore cannot yet be claimed to work on Android 17.
-- Android 17's `CameraCaptureSession.updateOutputConfigurations()` path is now intercepted reflectively. Existing guest surfaces already registered in the camera session map to replacement sinks; newly introduced or unknown guest surfaces are left unchanged until a dynamic renderer-output registration path is implemented.
+- Android 17's `CameraCaptureSession.updateOutputConfigurations()` path is intercepted reflectively. Newly supplied guest surfaces are registered with the EGL renderer and receive replacement sink surfaces; surfaces removed by a successful update are retired from the renderer. If the update fails, the previous output set is restored. This path still depends on the ART hook backend being active.
 
 CI compilation and real-device testing are separate gates. The target device for final validation is Realme 12 Pro (RMX3842); no Android 17 device test has been completed yet.
 
